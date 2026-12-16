@@ -25,7 +25,7 @@ export async function handleFeedback(request,env,fetcher=fetch){
     }
     try{
         const response=await fetcher(`https://docs.google.com/forms/d/e/${formId}/formResponse?hl=en`,{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:body.toString(),signal:AbortSignal.timeout(20000),redirect:'follow'});
-        const html=await response.text();if(!response.ok||!html.includes('Your response has been recorded.'))throw Error('unconfirmed');
+        const html=await response.text();if(!response.ok||!/<div class="vHW8K">Your response has been recorded\.<\/div>/.test(html))throw Error('unconfirmed');
         await limiter.fetch('https://limits.internal/feedback-received',{method:'POST',body:JSON.stringify({id:input.id,hash})});
         return json({received:true,id:input.id});
     }catch{return json({error:'delivery_unconfirmed'},503);}

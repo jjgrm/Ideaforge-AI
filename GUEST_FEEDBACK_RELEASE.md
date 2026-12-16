@@ -31,8 +31,8 @@ No Google credentials are stored in the frontend or repository. The public Forms
 
 ## Validation and outstanding checks
 
-- 76 automated tests pass: account privacy and stale-response protection, guest persistence and reload, storage failure messaging, guest-to-account import behavior, account switching after import failure, server guest AI isolation/quotas, feedback carryover, matching receipts and failure preservation.
-- TypeScript check and production asset build pass.
+- 77 automated tests pass: account privacy and stale-response protection, guest persistence and reload, storage failure messaging, guest-to-account import behavior, account switching after import failure, server guest AI isolation/quotas, feedback carryover, matching receipts and failure preservation.
+- TypeScript check, production asset build and Wrangler deployment dry-run pass (no production deployment performed).
 - A disposable local PostgreSQL (PGlite) verified migration SQL, atomic/idempotent import, existing-project preservation, progress/reports/drafts, non-destructive resume, lifecycle enforcement, cross-account RLS and anonymous denial.
-- Google Forms -> private Google Sheets delivery passed a real test.
+- Google Forms -> private Google Sheets delivery passed real suggestion and problem-report tests, including multiline reproduction steps and optional empty email. Both receipts were read back from the private sheet. Confirmation is matched against Google's response-recorded element, not arbitrary echoed text.
 - Live database inspection/application and deployed end-to-end guest/login testing are still pending access. The browser's Supabase session is signed out. Local browser navigation was unavailable, so no mobile/desktop visual completion is claimed for this release yet.

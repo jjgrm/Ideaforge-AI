@@ -977,9 +977,9 @@ try {
         applySession(next, event === "USER_UPDATED");
     });
     void client.auth.getSession().then(result => {
-        if (result.error) { message("account-status", errorText(result.error), true); return; }
+        if (result.error) { if(!observedSession&&!authReady)applySession(null); message("account-status", errorText(result.error), true); return; }
         if (!observedSession) applySession(result.data?.session ?? null);
-    }).catch(error => message("account-status", errorText(error), true));
+    }).catch(error => {if(!observedSession&&!authReady)applySession(null);message("account-status", errorText(error), true);});
     const callbackError = new URLSearchParams(location.search).get("error_description")
         ?? new URLSearchParams(location.hash.slice(1)).get("error_description");
     if (callbackError) {
