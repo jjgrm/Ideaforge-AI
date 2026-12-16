@@ -1,11 +1,13 @@
+import {handleFeedback} from './feedback.mjs';
 import { handleAI, json } from './openai.mjs';
 export { AILimits } from './limits.mjs';
 const staticPaths = new Set(['/', '/index.html', '/admin.html', '/activate.html', '/ps.css', '/ps.js', '/admin.css', '/admin.js',
-  '/ai-client.js', '/review-chunks.js', '/specialties.js', '/specialty-selector.js', '/supabase-config.js',
+  '/guest-workspace.js', '/feedback.js', '/ai-client.js', '/review-chunks.js', '/specialties.js', '/specialty-selector.js', '/supabase-config.js',
   '/images/ideaforge-logo.png', '/images/sun.svg', '/images/moon.svg', '/robots.txt', '/sitemap.xml']);
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    if (url.pathname === '/api/feedback') return handleFeedback(request, env);
     if (url.pathname === '/api/ai') return handleAI(request, env);
     if (url.pathname.startsWith('/api/')) return json({ error: 'not_found' }, 404);
     if (!['GET', 'HEAD'].includes(request.method)) return json({ error: 'method_not_allowed' }, 405);

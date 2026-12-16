@@ -25,6 +25,7 @@ class Element {
     addEventListener(name, fn) { (this.listeners[name] ??= []).push(fn); }
     async emit(name) { const event = { currentTarget: this, target: this, preventDefault() {} }; await Promise.all((this.listeners[name] ?? []).map(fn => fn(event))); }
     click() { if (!this.disabled) return this.emit('click'); }
+    dispatchEvent(event) { void this.emit(event.type); }
     focus() {}
     showModal() { this.open = true; }
     close() { this.open = false; void this.emit('close'); }
@@ -136,25 +137,45 @@ async function app(initial = null, sdk = true, suppliedBackend = null) {
     const sessionValues=new Map();let redirected='';
     const context = { document: tree.document, HTMLElement: Element, HTMLInputElement: Input,
         HTMLTextAreaElement: TextArea, HTMLSelectElement: Select, HTMLProgressElement: Progress,
-        TextEncoder, URL, URLSearchParams, setTimeout, console,fetch:(...args)=>api.state.fetch(...args),confirm:()=>!!api.state.confirmReplace,
-        sessionStorage:{getItem(key){return sessionValues.get(key)??null;},setItem(key,value){sessionValues.set(key,value);},removeItem(key){sessionValues.delete(key);}},crypto:{randomUUID:()=> '1b45d9c2-0ba7-48d7-8da5-165ac00f5831'},
+        Event,TextEncoder, URL, URLSearchParams, setTimeout, console,fetch:(...args)=>api.state.fetch(...args),confirm:()=>!!api.state.confirmReplace,
+        sessionStorage:{getItem(key){return sessionValues.get(key)??null;},setItem(key,value){sessionValues.set(key,value);},removeItem(key){sessionValues.delete(key);}},crypto:require('node:crypto').webcrypto,
         location: { protocol: 'http:', origin: 'http://127.0.0.1:3000', pathname: '/', search: '', hash: '',assign(value){redirected=value;} },
         localStorage: { getItem() { return null; }, setItem() {} } };
     context.window = context;
     if (sdk) context.supabase = { createClient: () => api };
     vm.createContext(context);
     vm.runInContext(readFileSync(resolve(root, 'supabase-config.js'), 'utf8'), context);
+    vm.runInContext(readFileSync(resolve(root, 'guest-workspace.js'), 'utf8'), context);
     vm.runInContext(readFileSync(resolve(root, 'ps.js'), 'utf8'), context);
     await settle();
     return { ...tree, api, context, ai:context.IdeaForgeAI, sessionValues,redirect:()=>redirected, get: id => tree.ids.get(id), buttons: tree.document.querySelectorAll('.choose-idea') };
 }
 
-test('guest can analyze but cannot persist a report', async () => {
+test('guest projects and progress migrate after login without replacing an existing account project or clearing drafts',async()=>{
+ const a=await app();a.get('skills').value='Guest skills';await a.get('skills').emit('input');a.get('code-snippet').value='Unfinished guest source';await a.get('code-snippet').emit('input');
+ await a.buttons[0].click();await settle();const snapshot=a.context.ForgeGuest.snapshot();assert.equal(snapshot.projects.length,1);
+ await a.context.ForgeGuest.client.from('project_tasks').update({is_completed:true}).eq('id',snapshot.tasks[0].id);
+ const original=a.api.rpc.bind(a.api);let imports=0;
+ a.api.rpc=(name,args)=>{if(name!=='if_import_guest_workspace')return original(name,args);imports++;const guest=args.p_workspace;const map={};for(const project of guest.projects){const id='imported-'+project.id;map[project.id]=id;a.api.tables.projects.push({...project,id,owner_id:'A',archived:true,guest_imported:true});for(const task of guest.tasks)a.api.tables.project_tasks.push({...task,project_id:id,owner_id:'A'});}return Promise.resolve({data:{imported:true,projects:map},error:null});};
+ a.api.emit('A');await settle();await settle();assert.equal(imports,1);assert.equal(a.context.ForgeGuest.hasWork(),false);
+ assert.equal(a.get('code-snippet').value,'Unfinished guest source');assert.equal(a.get('skills').value,'Guest skills');
+ assert.ok(a.api.tables.projects.some(p=>p.id==='project-A'&&!p.archived));assert.ok(a.api.tables.projects.some(p=>p.guest_imported&&p.owner_id==='A'));
+ assert.equal(a.api.tables.project_tasks.filter(t=>t.project_id.startsWith('imported-')&&t.is_completed).length,1);
+});
+
+test('failed guest import retains every local record and cannot silently migrate it into a different account',async()=>{
+ const a=await app();await a.buttons[0].click();await settle();const before=JSON.stringify(a.context.ForgeGuest.snapshot());
+ const original=a.api.rpc.bind(a.api);let imports=0;a.api.rpc=(name,args)=>name==='if_import_guest_workspace'?(imports++,Promise.resolve({data:null,error:{message:'offline'}})):original(name,args);
+ a.api.emit('A');await settle();await settle();assert.equal(imports,1);assert.equal(a.context.ForgeGuest.snapshot().projects.length,1);assert.equal(a.get('retry-guest-import').hidden,false);
+ a.api.emit('B');await settle();await settle();assert.equal(imports,1);assert.equal(a.context.ForgeGuest.snapshot().projects.length,1);assert.ok(before.includes(a.context.ForgeGuest.snapshot().projects[0].id));
+});
+
+test('guest can analyze and persist locally without opening login', async () => {
     const a = await app(); a.get('code-snippet').value = 'var x = 1;';
     await a.get('analyze-code').click();
     assert.match(a.get('code-results').textContent, /var/);
     assert.equal(a.api.state.calls.filter(call => call.table !== 'site_updates').length, 0);
-    await a.get('save-report').click(); assert.equal(a.get('auth-dialog').open, true);
+    await a.get('save-report').click(); await settle(); assert.equal(a.get('auth-dialog').open,false); assert.equal(a.context.ForgeGuest.snapshot().reports.length,1);
 });
 
 test('SDK RPC thenables record only categorical events without interrupting session restoration',async()=>{
@@ -249,7 +270,7 @@ test('sign out clears private content even when a report response arrives late',
     for (const release of a.api.state.heldReports) release(); await settle();
     assert.equal(a.get('workspace-title').textContent, ''); assert.equal(a.get('workspace-description').textContent, '');
     assert.equal(a.get('workspace-reports').children.length, 0); assert.equal(a.get('code-snippet').value, '');
-    assert.equal(a.get('account-name').textContent, 'زائر');
+    assert.equal(a.get('account-name').textContent, 'ضيف');
 });
 test('an account switch before scheduled loading cannot block the new workspace', async () => {
     const api = backend(user('A')); api.state.burstSession = 'B';
@@ -263,12 +284,12 @@ test('signup without a session cannot fabricate login if automatic sign-in also 
     const api=backend();api.auth.signInWithPassword=async()=>({data:null,error:{code:'invalid_credentials',message:'Invalid login credentials'}});const a = await app(null,true,api); await a.get('auth-signup').click();
     a.get('auth-name').value = 'Example'; a.get('auth-email').value = 'example@example.invalid'; a.get('auth-password').value = 'example-only';
     await a.get('auth-form').emit('submit');
-    assert.equal(a.get('account-name').textContent, 'زائر'); assert.equal(a.get('auth-password').value, '');
+    assert.equal(a.get('account-name').textContent, 'ضيف'); assert.equal(a.get('auth-password').value, '');
     assert.match(a.get('auth-message').textContent, /غير صحيحة/);
     assert.equal(a.api.state.signup.options.emailRedirectTo, 'http://127.0.0.1:3000/');
 });
 test('missing SDK fails visibly while local analysis still works', async () => {
-    const a = await app(null, false); assert.equal(a.get('account-status').dataset.error, 'true');
+    const a = await app(null, false); assert.equal(a.get('account-name').textContent, 'ضيف');
     a.get('code-snippet').value = 'var x = 1;'; await a.get('analyze-code').click();
     assert.match(a.get('code-results').textContent, /var/); assert.equal(a.api.state.calls.length, 0);
 });

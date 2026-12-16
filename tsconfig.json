@@ -6,5 +6,5 @@
     "noEmitOnError": true,
     "newLine": "crlf"
   },
-  "files": ["ps.ts", "admin.ts"]
+  "files": ["guest-workspace.ts", "ps.ts", "feedback.ts", "admin.ts"]
 }

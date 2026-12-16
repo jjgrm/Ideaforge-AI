@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { resolve, extname, sep } from 'node:path';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
-const assets = new Set(['/index.html', '/ai-client.js', '/specialties.js', '/specialty-selector.js', '/review-chunks.js', '/ps.css', '/ps.js', '/supabase-config.js', '/admin.html', '/admin.css', '/admin.js', '/activate.html']);
+const assets = new Set(['/index.html', '/guest-workspace.js', '/feedback.js', '/ai-client.js', '/specialties.js', '/specialty-selector.js', '/review-chunks.js', '/ps.css', '/ps.js', '/supabase-config.js', '/admin.html', '/admin.css', '/admin.js', '/activate.html']);
 const types = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8',
     '.js': 'text/javascript; charset=utf-8', '.png': 'image/png', '.jpg': 'image/jpeg',
     '.jpeg': 'image/jpeg', '.svg': 'image/svg+xml', '.webp': 'image/webp' };

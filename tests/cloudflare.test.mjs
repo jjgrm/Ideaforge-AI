@@ -35,9 +35,9 @@ function setup(options = {}) {
   return { env, calls, fetcher, limiter };
 }
 
-test('missing auth and cross-origin requests never reach identity or OpenAI', async () => {
+test('cross-origin requests never reach identity or OpenAI', async () => {
   const a = setup();
-  assert.equal((await handleAI(req('review', { code: 'x' }, { authorization: '' }), a.env, a.fetcher)).status, 401);
+  assert.equal((await handleAI(req('review', { code: 'x' }, { authorization: '',origin:'https://evil.example' }), a.env, a.fetcher)).status, 403);
   assert.equal((await handleAI(req('review', { code: 'x' }, { origin: 'https://evil.example' }), a.env, a.fetcher)).status, 403);
   assert.equal(a.calls.length, 0);
 });

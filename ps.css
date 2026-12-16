@@ -727,3 +727,16 @@ html:has(body.dark-mode){color-scheme:dark;scrollbar-color:#625341 #111111}
 #idea-form .duration-combined select{flex:0 0 120px;width:120px;border-inline-start:1px solid #bd954955}
 body.dark-mode #idea-form .duration-combined{background:#2c2822}
 #idea-submit{display:block;margin:24px auto 0}
+
+/* Guest and feedback controls reuse the site's existing palette. */
+.site-header{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+#open-feedback{font-size:14px;white-space:normal;max-width:100%}
+.guest-notice{max-width:1040px;margin:16px auto;padding:18px 22px;box-sizing:border-box;border:1px solid var(--border-color);border-radius:14px;background:var(--field-bg);color:var(--text-color)}
+.guest-notice[hidden]{display:none}.guest-notice p{margin:0 0 12px}.guest-notice div{display:flex;gap:10px;flex-wrap:wrap}
+#storage-note{font-size:13px;color:var(--hint-color);line-height:1.8}
+#feedback-dialog{width:min(620px,calc(100% - 24px));overflow-wrap:anywhere}
+#feedback-form,#feedback-survey-fields,#feedback-problem-fields{display:grid;gap:10px}
+#feedback-form [hidden]{display:none}#feedback-form input,#feedback-form select,#feedback-form textarea{width:100%;min-width:0;box-sizing:border-box;border:1px solid var(--border-color);border-radius:10px;padding:12px;background:var(--field-bg);color:var(--text-color);font:inherit}
+#feedback-form textarea{resize:vertical}#feedback-submit{margin-top:12px;background:var(--submit-bg);color:var(--submit-text)}
+.feedback-trap{position:absolute;left:0;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+@media(max-width:600px){#feedback-dialog{padding:20px}.guest-notice{padding:16px}.site-header .site-brand{flex:1}#open-feedback{padding:10px;font-size:13px}}
