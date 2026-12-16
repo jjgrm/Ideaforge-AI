@@ -449,6 +449,7 @@ function applySession(next: AuthSession | null, reloadProfile = false): void {
     openAuth.disabled = false;
     openAuth.hidden = !!next;
     signOut.hidden = !next;
+    if(next)element('guest-notice').hidden=true;
     element('restore-guest-inputs').hidden=!next;
     if (previousId === nextId && !reloadProfile) {
         if (!next) {element("account-name").textContent = "ضيف"; if(!workspaceReady&&!loadingWorkspace)setTimeout(()=>{void loadWorkspace();},0);}
@@ -720,7 +721,7 @@ function renderReports(): void {
     }
     element('workspace-active-developments').hidden=!developments.some(r=>r.results?.workflow_state==='active');
     element("workspace-no-reports").hidden = developments.some(r=>r.results?.workflow_state!=='active');
-    element("workspace-no-reports").textContent = "لا توجد تقارير محفوظة في حسابك بعد.";
+    element("workspace-no-reports").textContent = session ? "لا توجد تقارير محفوظة في حسابك بعد." : "لا توجد تقارير محفوظة محليًا بعد.";
     moreReports.hidden = !hasMoreReports;
 }
 async function saveCurrentReport(): Promise<void> {
