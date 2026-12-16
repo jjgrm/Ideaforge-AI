@@ -3,6 +3,18 @@ import { json } from './openai.mjs';
 export class AILimits {
   constructor(state, env) { this.state = state; this.env = env; }
   async fetch(request) {
+    const path=new URL(request.url).pathname;
+    if(request.method==='POST'&&(path==='/feedback'||path==='/feedback-received')){
+      const input=await request.json();if(typeof input.id!=='string'||input.id.length>50)return json({error:'invalid_input'},400);
+      const result=await this.state.storage.transaction(async storage=>{
+        if(path==='/feedback-received'){await storage.put('receipt:'+input.id,{hash:input.hash});return {received:true};}
+        const receipt=await storage.get('receipt:'+input.id);
+        if(receipt)return receipt.hash===input.hash?{received:true}:{error:'receipt_conflict'};
+        const minute=Math.floor(Date.now()/60000),key='feedback:'+input.ip,old=await storage.get(key),entry=old?.minute===minute?old:{minute,count:0};
+        if(entry.count>=3)return {error:'rate_limited'};entry.count++;await storage.put(key,entry);return {allowed:true};
+      });return json(result,result.error?429:200);
+    }
+
     if (request.method !== 'POST' || new URL(request.url).pathname !== '/consume') return json({ error: 'not_found' }, 404);
     let user; try { ({ user } = await request.json()); } catch { return json({ error: 'invalid_input' }, 400); }
     if (typeof user !== 'string' || user.length > 200 || !user) return json({ error: 'invalid_input' }, 400);

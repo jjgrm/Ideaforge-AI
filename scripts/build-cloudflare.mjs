@@ -2,7 +2,7 @@ import { mkdir, copyFile, readdir, readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 const root = resolve(import.meta.dirname, '..'), out = resolve(root, 'public');
 await mkdir(resolve(out, 'images'), { recursive: true });
-const files = ['index.html', 'admin.html', 'activate.html', 'ps.css', 'ps.js', 'admin.css', 'admin.js', 'ai-client.js',
+const files = ['index.html', 'admin.html', 'activate.html', 'ps.css', 'ps.js', 'feedback.js', 'admin.css', 'admin.js', 'ai-client.js',
   'review-chunks.js', 'specialties.js', 'specialty-selector.js', 'supabase-config.js', 'robots.txt', 'sitemap.xml',
   'images/ideaforge-logo.png', 'images/sun.svg', 'images/moon.svg'];
 for (const name of files) await copyFile(resolve(root, name), resolve(out, name));

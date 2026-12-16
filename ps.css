@@ -727,3 +727,14 @@ html:has(body.dark-mode){color-scheme:dark;scrollbar-color:#625341 #111111}
 #idea-form .duration-combined select{flex:0 0 120px;width:120px;border-inline-start:1px solid #bd954955}
 body.dark-mode #idea-form .duration-combined{background:#2c2822}
 #idea-submit{display:block;margin:24px auto 0}
+
+.site-header{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+#open-feedback{font-size:14px;white-space:normal;max-width:100%}
+#feedback-dialog{width:min(620px,calc(100% - 24px));overflow-wrap:anywhere}
+#feedback-form,#feedback-survey-fields,#feedback-problem-fields{display:grid;gap:10px}
+#feedback-form [hidden]{display:none}
+#feedback-form input,#feedback-form select,#feedback-form textarea{width:100%;min-width:0;box-sizing:border-box;border:1px solid var(--border-color);border-radius:10px;padding:12px;background:var(--field-bg);color:var(--text-color);font:inherit}
+#feedback-form textarea{resize:vertical}
+#feedback-submit{margin-top:12px;background:var(--submit-bg);color:var(--submit-text)}
+.feedback-trap{position:absolute;left:0;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+@media(max-width:600px){#feedback-dialog{padding:20px}.site-header .site-brand{flex:1}#open-feedback{padding:10px;font-size:13px}}
