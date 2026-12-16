@@ -247,14 +247,14 @@ interface AuthUser { id: string; user_metadata: Record<string, unknown>; }
 interface AuthSession { user: AuthUser; access_token?: string; }
 interface Project {
     id: string; owner_id: string; title: string; description: string;
-    skills?:string; specialty?: string; subspecialty?: string | null; duration_count?: number; duration_unit?: string; source_card: number | null; archived: boolean; created_at: string;
+    skills?:string; specialty?: string; subspecialty?: string | null; duration_count?: number; duration_unit?: string; source_card: number | null; archived: boolean; guest_imported?:boolean; created_at: string;
 }
 interface ExecutionPlan { phases: { title:string; steps:string[]; deliverable?:string; test?:string }[]; tools?:{name:string;setup:string;url?:string}[]; languages?:string[]; files?:string[]; launchChecklist?:string[]; nextLearning?:string[]; }
 const executionPlans=new Map<string,ExecutionPlan>();
 interface Task { id: string; project_id: string; title: string; position: number; is_completed: boolean; }
 interface CodeReport {
     id: string; project_id: string | null; title: string; code_snippet: string;
-    change_request: string; results_text: string; created_at: string; results?: {kind?:string;workflow_state?:string;data?:{correctedCode?:string}};
+    change_request: string; results_text: string; created_at: string; results?: {guest_original_code?:string;kind?:string;workflow_state?:string;data?:{correctedCode?:string}};
 }
 interface Tables { profiles: { id: string; display_name: string }; projects: Project; project_tasks: Task; code_reports: CodeReport; site_updates: { id: string; title: string; body: string; published: boolean; created_at: string }; }
 interface DataQuery<T> extends PromiseLike<ApiResult<T[]>> {
@@ -318,6 +318,12 @@ async function loadSiteUpdates(): Promise<void> {
         section.hidden = false;
     } catch { /* Published updates never block the project workspace. */ }
 }
+const guest = (window as unknown as {ForgeGuest:{client:AppClient;snapshot:()=>{id:string;projects:Project[];reports:CodeReport[];draft:Record<string,string>;ideas?:unknown};hasWork:()=>boolean;bindImport:(owner:string)=>boolean;clear:()=>void;draft:(value:Record<string,string>)=>void;ideas:(value:unknown)=>void;notice:()=>void}}).ForgeGuest;
+const draftIds=['specialty','subspecialty','skills','goal','time','time-unit','code-snippet','code-request'];
+const workOwner = ():string => session?.user.id ?? 'guest';
+let migratingGuest = false;
+let hasGuestActivity=false;
+let noticeSeen=false;
 let session: AuthSession | null = null;
 let authReady = false;
 let workspaceReady = false;
@@ -360,6 +366,7 @@ function errorText(error: unknown): string {
     return "تعذر إكمال العملية. حاول مرة أخرى؛ لم نعتبر البيانات محفوظة.";
 }
 function db(): AppClient {
+    if (!session && guest) return guest.client;
     if (!client) throw new Error("Network client unavailable");
     return client;
 }
@@ -369,20 +376,15 @@ function showAuth(): void {
     setAuthMode('login');
     authEmail.focus();
 }
-function requireAccount(): string | null {
-    if (session) return session.user.id;
-    message("account-status", "سجّل الدخول أولًا لحفظ بياناتك واستعادتها.");
-    showAuth();
-    return null;
-}
+function requireAccount(): string { return workOwner(); }
 function isCurrent(owner: string, version: number): boolean {
-    return session?.user.id === owner && identityVersion === version;
+    return workOwner() === owner && identityVersion === version;
 }
 function updatePrivateControls(): void {
     document.querySelectorAll<HTMLButtonElement>(".choose-idea").forEach(button => {
-        button.disabled = !authReady || creatingProject || (!!session && !workspaceReady);
+        button.disabled = !authReady || migratingGuest || creatingProject || !workspaceReady;
     });
-    saveReport.disabled = reportBusy || !authReady || (!!session && !workspaceReady);
+    saveReport.disabled = reportBusy || !authReady || migratingGuest || !workspaceReady;
     projectPicker.disabled = loadingWorkspace || creatingProject || pendingTasks > 0 || reportBusy;
     element<HTMLButtonElement>("reload-workspace").disabled = loadingWorkspace || creatingProject || pendingTasks > 0 || reportBusy;
     element<HTMLButtonElement>("analyze-code").disabled = reportBusy;
@@ -395,8 +397,9 @@ function updatePrivateControls(): void {
     element<HTMLButtonElement>('finish-project').disabled=!current||current.archived||pendingTasks>0||loadingWorkspace||taskRows.length!==5||taskRows.some(t=>!t.is_completed);
     element('finish-project').hidden=!current||current.archived;
 }
+let preserveGuestUI=false;
 function clearWorkspace(): void {
-    (window as unknown as {IdeaForgeResetAI?:()=>void}).IdeaForgeResetAI?.();
+    if(!preserveGuestUI)(window as unknown as {IdeaForgeResetAI?:()=>void}).IdeaForgeResetAI?.();
     executionPlans.clear();
     projects = [];
     taskRows = [];
@@ -406,6 +409,7 @@ function clearWorkspace(): void {
     projectPicker.replaceChildren();
     element("saved-projects-field").hidden = true;
     element("workspace-project").hidden = true;
+    element("resume-imported-project").hidden = true;
     element("workspace-title").textContent = "";
     element("workspace-description").textContent = "";
     element<HTMLProgressElement>("workspace-progress").value = 0;
@@ -438,13 +442,16 @@ function applySession(next: AuthSession | null, reloadProfile = false): void {
     if (!pageTracked) { pageTracked = true; recordEvent('page_view', 'home'); }
     const previousId = session?.user.id ?? null;
     const nextId = next?.user.id ?? null;
+    const guestToAccount=!session && !!next && (!!guest?.hasWork()||hasGuestActivity);
+    const draftBefore=guestToAccount?captureDraft():null;
     session = next;
     authReady = true;
     openAuth.disabled = false;
     openAuth.hidden = !!next;
     signOut.hidden = !next;
+    element('restore-guest-inputs').hidden=!next;
     if (previousId === nextId && !reloadProfile) {
-        if (!next) element("account-name").textContent = "زائر";
+        if (!next) {element("account-name").textContent = "ضيف"; if(!workspaceReady&&!loadingWorkspace)setTimeout(()=>{void loadWorkspace();},0);}
         updatePrivateControls();
         return;
     }
@@ -464,12 +471,11 @@ function applySession(next: AuthSession | null, reloadProfile = false): void {
     reportBusy = false;
     moreBusy = false;
     lastSavedFingerprint = "";
-    clearWorkspace();
+    preserveGuestUI=guestToAccount;clearWorkspace();preserveGuestUI=false;
+    if(guestToAccount&&draftBefore)restoreDraft(draftBefore);
     // لا نترك محتوى تقرير حساب سابق معروضًا بعد تبديل الحساب.
-    element("code-results").replaceChildren();
-    element("code-results").hidden = true;
-    element<HTMLTextAreaElement>("code-snippet").value = "";
-    element<HTMLTextAreaElement>("code-request").value = "";
+    if(!guestToAccount){element("code-results").replaceChildren();element("code-results").hidden = true;}
+    if(!guestToAccount){element<HTMLTextAreaElement>('code-snippet').value='';element<HTMLTextAreaElement>('code-request').value='';}
     saveReport.hidden = true;
     message("report-save-status", "");
     element("reload-workspace").hidden = !next;
@@ -478,7 +484,7 @@ function applySession(next: AuthSession | null, reloadProfile = false): void {
         : "زائر";
     message("account-status", next ? "جارٍ استعادة بيانات حسابك…" : "تم تسجيل الخروج. بياناتك محفوظة في حسابك.");
     updatePrivateControls();
-    if (next) {
+    {
         const version = identityVersion;
         // نخرج من callback المصادقة قبل أي طلب آخر إلى Supabase.
         setTimeout(() => { void loadWorkspace(version); }, 0);
@@ -496,7 +502,23 @@ async function allProjects(owner: string): Promise<Project[]> {
     }
 }
 async function loadWorkspace(version = identityVersion): Promise<void> {
-    const owner = session?.user.id;
+    if(version!==identityVersion)return;
+    if (session && guest?.hasWork()) {
+        migratingGuest = true;
+        updatePrivateControls();
+        try {
+            if(!guest.bindImport(session.user.id))throw new Error('Guest workspace belongs to a previous sign-in');
+            const result=await client?.rpc?.('if_import_guest_workspace',{p_workspace:guest.snapshot()});
+            if (!result || result.error || !(result.data as {imported?:boolean})?.imported) throw result?.error ?? new Error('Guest import failed');
+            if (version!==identityVersion) return;
+            guest.clear();
+            message('guest-import-status','تم حفظ عمل الضيف كاملًا في حسابك دون استبدال أي مشروع.');
+        } catch {
+            message('guest-import-status','دخلت الحساب، لكن نقل عمل الضيف لم يكتمل. احتفظنا بنسخته المحلية كاملة؛ اضغط إعادة محاولة نقل العمل.',true);
+            element('retry-guest-import').hidden=false;
+        } finally {migratingGuest=false;updatePrivateControls();}
+    }
+    const owner = workOwner();
     if (!owner || !isCurrent(owner, version) || loadingWorkspace) return;
     loadingWorkspace = true;
     workspaceReady = false;
@@ -524,7 +546,7 @@ async function loadWorkspace(version = identityVersion): Promise<void> {
         if (!isCurrent(owner, version)) return;
         workspaceReady = true;
         message("account-status", "");
-        message("workspace-status", projects.length ? "" : "اختر فكرة لحفظ أول مشروع في حسابك.");
+        message('workspace-status',projects.length?'':session?'اختر فكرة لحفظ أول مشروع في حسابك.':'اختر فكرة لبدء مشروع محلي كضيف.');
     } catch (error) {
         if (isCurrent(owner, version)) {
             message("workspace-status", errorText(error), true);
@@ -575,13 +597,14 @@ function renderTasks(): void {
  renderProgress();updatePrivateControls();
 }
 async function selectProject(id: string, version = identityVersion): Promise<void> {
-    const owner = session?.user.id;
+    const owner = workOwner();
     const project = projects.find(item => item.id === id);
     if (!owner || !project) return;
     const selectionVersion = ++projectVersion;
     activeProjectId = id;
     (window as unknown as {IdeaForgeProjectChanged?:()=>void}).IdeaForgeProjectChanged?.();
     projectPicker.value = id;
+    element('resume-imported-project').hidden=!(session&&project.guest_imported&&project.archived);
     element("workspace-title").textContent = project.title;
     element("workspace-description").textContent = project.description;
     element("workspace-project").hidden = false;
@@ -599,7 +622,7 @@ async function selectProject(id: string, version = identityVersion): Promise<voi
     message("workspace-status", taskRows.length === 5 ? "" : "لم تكتمل مهام المشروع. أعد تحميل البيانات.", taskRows.length !== 5);
 }
 async function updateTask(task: Task, checkbox: HTMLInputElement): Promise<void> {
-    const owner = session?.user.id;
+    const owner = workOwner();
     if (!owner) { checkbox.checked = task.is_completed; return; }
     const version = identityVersion;
     const selected = projectVersion;
@@ -656,7 +679,7 @@ document.querySelectorAll<HTMLButtonElement>(".choose-idea").forEach((chooseButt
             }
             await selectProject(selected.id, version);
             if (!isCurrent(owner, version)) return;
-            message("account-status", "مشروعك وخطواته محفوظة في حسابك.");
+            message('account-status',session?'مشروعك وخطواته محفوظة في حسابك.':'مشروعك وخطواته محفوظة محليًا في هذا المتصفح كضيف.');
             tabs[2]?.click();
             (window as unknown as {IdeaForgeEnsurePlan?:()=>void}).IdeaForgeEnsurePlan?.();
         } catch (error) {
@@ -687,13 +710,13 @@ function renderReports(): void {
         request.textContent=report.change_request?'الطلب: '+report.change_request:'';
         const code = document.createElement("pre");
         code.dir = "auto";
-        code.textContent = report.code_snippet;
+        code.textContent = report.results?.guest_original_code ?? report.code_snippet;
         const notes = document.createElement("pre");
         notes.textContent=report.results_text.replace(/^مراجعة Gemini/,"تقرير التطوير");
         article.append(title, date, request, code, notes);
         const saved=(report as CodeReport&{results?:{data?:{correctedCode?:string}}}).results?.data?.correctedCode;
         if(saved){const download=document.createElement('button');download.type='button';download.textContent='تنزيل التطوير المحفوظ كاملًا';download.onclick=()=>{const url=URL.createObjectURL(new Blob([saved],{type:'text/plain;charset=utf-8'}));const link=document.createElement('a');link.href=url;link.download='project-development.txt';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};article.append(download);}
-        if(working){const finish=document.createElement('button');finish.type='button';finish.textContent='تم الانتهاء';finish.addEventListener('click',async()=>{const owner=session?.user.id,version=identityVersion;if(!owner)return;finish.disabled=true;try{const result=await db().rpc?.('if_finish_development',{p_report:report.id});if(!isCurrent(owner,version))return;if(!result||result.error)throw result?.error??new Error('Missing report');const index=reportRows.findIndex(r=>r.id===report.id);if(index>=0)reportRows[index]=result.data as CodeReport;renderReports();(window as unknown as {IdeaForgeDevelopmentFinished?:(id:string)=>void}).IdeaForgeDevelopmentFinished?.(report.id);message('workspace-status','تم الانتهاء. التقرير محفوظ في «تطويراتي».');}catch(error){message('workspace-status',errorText(error),true);finish.disabled=false;}});article.append(finish);activeContainer.append(article);}else container.append(article);
+        if(working){const finish=document.createElement('button');finish.type='button';finish.textContent='تم الانتهاء';finish.addEventListener('click',async()=>{const owner=workOwner(),version=identityVersion;if(!owner)return;finish.disabled=true;try{const result=await db().rpc?.('if_finish_development',{p_report:report.id});if(!isCurrent(owner,version))return;if(!result||result.error)throw result?.error??new Error('Missing report');const index=reportRows.findIndex(r=>r.id===report.id);if(index>=0)reportRows[index]=result.data as CodeReport;renderReports();(window as unknown as {IdeaForgeDevelopmentFinished?:(id:string)=>void}).IdeaForgeDevelopmentFinished?.(report.id);message('workspace-status','تم الانتهاء. التقرير محفوظ في «تطويراتي».');}catch(error){message('workspace-status',errorText(error),true);finish.disabled=false;}});article.append(finish);activeContainer.append(article);}else container.append(article);
     }
     element('workspace-active-developments').hidden=!developments.some(r=>r.results?.workflow_state==='active');
     element("workspace-no-reports").hidden = developments.some(r=>r.results?.workflow_state!=='active');
@@ -753,13 +776,13 @@ async function saveCurrentReport(): Promise<void> {
     }
 }
 element('finish-project').addEventListener('click',async()=>{
- const current=projects.find(p=>p.id===activeProjectId),owner=session?.user.id,version=identityVersion;if(!current||!owner||current.archived||taskRows.length!==5||taskRows.some(t=>!t.is_completed))return;
+ const current=projects.find(p=>p.id===activeProjectId),owner=workOwner(),version=identityVersion;if(!current||!owner||current.archived||taskRows.length!==5||taskRows.some(t=>!t.is_completed))return;
  const button=element<HTMLButtonElement>('finish-project');button.disabled=true;
  try{const result=await db().rpc?.('if_complete_project',{p_project:current.id});if(!isCurrent(owner,version))return;if(!result||result.error)throw result?.error??new Error('Missing result');current.archived=true;activeProjectId=null;taskRows=[];element('workspace-project').hidden=true;element('workspace-empty').hidden=false;(window as unknown as {IdeaForgeProjectChanged?:()=>void}).IdeaForgeProjectChanged?.();renderProjectPicker();renderTasks();message('workspace-status','تم الانتهاء. مشروعك وخطته وتقاريره محفوظة في «مشاريعي» و«تطويراتي». يمكنك بدء مشروع جديد.');}catch(error){message('workspace-status',errorText(error),true);}finally{if(isCurrent(owner,version))updatePrivateControls();}
 });
 saveReport.addEventListener("click", () => { void saveCurrentReport(); });
 moreReports.addEventListener("click", async () => {
-    const owner = session?.user.id;
+    const owner = workOwner();
     if (!owner || moreBusy) return;
     const version = identityVersion;
     moreBusy = true;
@@ -786,8 +809,7 @@ analyzeButton?.addEventListener("click", () => {
     saveReport.hidden = false;
     message("report-save-status", "");
     // تحليل الزائر متاح، لكن الحفظ يتطلب جلسة حقيقية.
-    if (session) void saveCurrentReport();
-    else message("report-save-status", "لم يُحفظ التقرير. سجّل الدخول ثم أعد التحليل لحفظه.");
+    void saveCurrentReport();
 });
 element<HTMLInputElement>("code-file").addEventListener("change", async event => {
     const input = event.currentTarget as HTMLInputElement;
@@ -886,7 +908,7 @@ authForm.addEventListener("submit", async event => {
                 const access = await client.rpc('if_admin_login_with_account', {});
                 const admin = access.data as {ok?: boolean;token?: string} | null;
                 if (access.error) message('account-status','اكتمل دخول الحساب، لكن تعذر التحقق من صلاحياته. أعد المحاولة لاحقًا.',true);
-                if (!access.error && admin?.ok && admin.token) {
+                if (!access.error && admin?.ok && admin.token && !guest?.hasWork() && !hasGuestActivity) {
                     sessionStorage.setItem('ideaforge:admin-session', admin.token);
                     location.assign('admin.html');
                     return;
@@ -955,9 +977,9 @@ try {
         applySession(next, event === "USER_UPDATED");
     });
     void client.auth.getSession().then(result => {
-        if (result.error) { message("account-status", errorText(result.error), true); return; }
+        if (result.error) { if(!observedSession&&!authReady)applySession(null); message("account-status", errorText(result.error), true); return; }
         if (!observedSession) applySession(result.data?.session ?? null);
-    }).catch(error => message("account-status", errorText(error), true));
+    }).catch(error => {if(!observedSession&&!authReady)applySession(null);message("account-status", errorText(error), true);});
     const callbackError = new URLSearchParams(location.search).get("error_description")
         ?? new URLSearchParams(location.hash.slice(1)).get("error_description");
     if (callbackError) {
@@ -967,26 +989,39 @@ try {
     message("account-status", location.protocol === "file:"
         ? "افتح الموقع من عنوان الخادم المحلي لتفعيل الحساب والحفظ."
         : "تعذر تحميل خدمة الحساب. تحقق من الإنترنت وأعد تحميل الصفحة.", true);
-    element("account-name").textContent = "خدمة الحساب غير متاحة";
+    element('account-name').textContent='ضيف'; authReady=true; void loadWorkspace();
 }
 updatePrivateControls();
+function captureDraft():Record<string,string>{return Object.fromEntries(draftIds.map(id=>[id,element<HTMLInputElement>(id).value]));}
+function restoreDraft(draft:Record<string,string>):void{for(const id of draftIds){if(draft[id]!==undefined){element<HTMLInputElement>(id).value=draft[id];element(id).dispatchEvent(new Event('change',{bubbles:true}));}}}
+for(const id of draftIds)element(id).addEventListener('input',()=>{if(!session){hasGuestActivity=true;guest?.draft(captureDraft());}});
+element('resume-imported-project').addEventListener('click',async()=>{if(!session||!activeProjectId)return;const owner=session.user.id,version=identityVersion,id=activeProjectId;const result=await client?.rpc?.('if_resume_imported_project',{p_project:id});if(!isCurrent(owner,version))return;if(result?.error||!result?.data){message('workspace-status','تعذرت المتابعة. لم نفقد أي مشروع.',true);return;}rememberProject(owner,id);void loadWorkspace();});
+element('restore-guest-inputs').addEventListener('click',async()=>{if(!session)return;const owner=session.user.id,version=identityVersion;const result=await client?.rpc?.('if_imported_guest_draft',{});if(!isCurrent(owner,version))return;const saved=result?.data as {draft?:Record<string,string>;ideas?:unknown}|null;if(result?.error||!saved){message('guest-import-status','لا توجد مدخلات مستوردة متاحة الآن.');return;}if(saved.draft)restoreDraft(saved.draft);(window as unknown as {IdeaForgeRestoreIdeas?:(value:unknown)=>void}).IdeaForgeRestoreIdeas?.(saved.ideas);message('guest-import-status','تمت استعادة مدخلات عمل الضيف المحفوظة في حسابك.');});
+element('retry-guest-import').addEventListener('click',()=>{element('retry-guest-import').hidden=true;void loadWorkspace();});
+function guestNotice():void{if(session)return;hasGuestActivity=true;guest?.draft(captureDraft());guest?.notice();let shown=noticeSeen;noticeSeen=true;try{shown=shown||!!sessionStorage.getItem('forgeidea:guest-notice');sessionStorage.setItem('forgeidea:guest-notice','1');}catch{}if(!shown)element('guest-notice').hidden=false;}
+for(const id of ['idea-form','analyze-code','demo-data'])element(id).addEventListener('click',guestNotice);
+element('continue-guest').addEventListener('click',()=>{element('guest-notice').hidden=true;guest?.notice();});
+element('guest-login').addEventListener('click',showAuth);
+if(!session&&guest){const saved=guest.snapshot().draft;hasGuestActivity=!!(saved.skills||saved['code-snippet']);restoreDraft(saved);guest.notice();}
 
 // The browser never receives the Gemini key; all AI requests use the authenticated server route.
 (window as unknown as {IdeaForgeAI:unknown}).IdeaForgeAI={
+ cachedIdeas:()=>!session?guest?.snapshot().ideas:null,
+ cacheIdeas:(ideas:unknown)=>{if(!session)guest?.ideas(ideas);},
  project:()=>projects.find(p=>p.id===activeProjectId)??null,
  setPlan:(plan:ExecutionPlan,id:string)=>{if(activeProjectId===id&&plan.phases?.length===5){executionPlans.set(id,plan);renderTasks();}},
- async loadPlan(id:string){const owner=session?.user.id,version=identityVersion;if(!owner)return null;const result=await db().from('code_reports').select('*').eq('owner_id',owner).eq('project_id',id).eq('results->>kind','gemini_plan').order('created_at',{ascending:false}).range(0,0);if(!isCurrent(owner,version)||activeProjectId!==id)return null;if(result.error)throw new Error(errorText(result.error));const saved=result.data?.[0] as (CodeReport&{results?:{data?:ExecutionPlan}})|undefined;if(saved&&!reportRows.some(r=>r.id===saved.id))reportRows.unshift(saved);return saved?.results?.data??null;},
+ async loadPlan(id:string){const owner=workOwner(),version=identityVersion;if(!owner)return null;const result=await db().from('code_reports').select('*').eq('owner_id',owner).eq('project_id',id).eq('results->>kind','gemini_plan').order('created_at',{ascending:false}).range(0,0);if(!isCurrent(owner,version)||activeProjectId!==id)return null;if(result.error)throw new Error(errorText(result.error));const saved=result.data?.[0] as (CodeReport&{results?:{data?:ExecutionPlan}})|undefined;if(saved&&!reportRows.some(r=>r.id===saved.id))reportRows.unshift(saved);return saved?.results?.data??null;},
  plans:()=>reportRows.filter(r=>(r as CodeReport & {results?:{kind?:string}}).results?.kind==='gemini_plan'),
  async request(kind:string,payload:unknown){
   const configuredEndpoint=environment.IDEAFORGE_AI?.endpoint?.trim();
   if(!configuredEndpoint&&location.hostname?.endsWith('.github.io'))throw new Error('خدمة الذكاء الاصطناعي غير مربوطة بهذه النسخة بعد. يلزم ربط خادم الخدمة من إعدادات الموقع.');
   const endpoint=new URL(configuredEndpoint||'/api/ai',location.origin+location.pathname);
   if(endpoint.protocol!=='https:'&&endpoint.origin!==location.origin)throw new Error('عنوان خدمة الذكاء غير صالح.');
-  if(!client)throw new Error('خدمة الحساب غير متاحة.');
-  const current=await client.auth.getSession();const credential=current.data?.session;
-  if(!credential?.access_token){showAuth();throw new Error('سجّل الدخول لاستخدام الذكاء الاصطناعي.');}
-  const owner=credential.user.id,version=identityVersion;
-  const response=await fetch(endpoint.href,{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+credential.access_token},body:JSON.stringify({kind,payload})});
+  const refreshed=client?await client.auth.getSession():null;
+  if(refreshed?.error)throw new Error('تعذر التحقق من جلسة الحساب. أعد المحاولة.');
+  const credential=refreshed?.data?.session??session;
+  const owner=workOwner(),version=identityVersion;
+  const response=await fetch(endpoint.href,{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json',...(credential?.access_token?{authorization:'Bearer '+credential.access_token}:{})},body:JSON.stringify({kind,payload})});
   if(!isCurrent(owner,version))throw new Error('تغيّر الحساب. أعد المحاولة.');
   if(response.status===404||!response.headers.get('content-type')?.includes('application/json'))throw new Error('تعذر الوصول إلى خدمة الذكاء الاصطناعي. راجع ربط خادم الخدمة من إعدادات الموقع.');
   let result:{data?:unknown;error?:string};try{result=await response.json();}catch{throw new Error('وصل رد غير مكتمل من خدمة الذكاء. حاول مرة أخرى لاحقًا.');}

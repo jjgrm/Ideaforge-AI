@@ -41,7 +41,8 @@ export async function handleAI(request, env, fetcher = fetch) {
   if (origin && origin !== new URL(request.url).origin) return json({ error: 'origin_denied' }, 403);
   if (!request.headers.get('content-type')?.toLowerCase().startsWith('application/json')) return json({ error: 'invalid_content_type' }, 415);
   const auth = request.headers.get('authorization') || '';
-  if (!/^Bearer [A-Za-z0-9._-]+$/.test(auth)) return json({ error: 'sign_in_required' }, 401);
+  if (auth && !/^Bearer [A-Za-z0-9._-]+$/.test(auth)) return json({ error: 'sign_in_required' }, 401);
+  if (!auth && origin !== new URL(request.url).origin) return json({error:'origin_denied'},403);
   if (Number(request.headers.get('content-length')) > 220000) return json({ error: 'input_too_large' }, 413);
   let input;
   try { input = await boundedJSON(request, 220000); }
@@ -73,14 +74,26 @@ export async function handleAI(request, env, fetcher = fetch) {
   const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), 55000);
   let excluded = [];
   try {
-    const identity = await fetcher(env.SUPABASE_URL + '/auth/v1/user', { headers: { authorization: auth, apikey: env.SUPABASE_PUBLISHABLE_KEY }, signal: controller.signal });
-    if (!identity.ok) return json({ error: 'sign_in_required' }, 401);
-    const user = await identity.json();
+    let user;
+    if(auth){
+      const identity = await fetcher(env.SUPABASE_URL + '/auth/v1/user', { headers: { authorization: auth, apikey: env.SUPABASE_PUBLISHABLE_KEY }, signal: controller.signal });
+      if (!identity.ok) return json({ error: 'sign_in_required' }, 401);
+      user = await identity.json();
+    }else{
+      // Cloudflare supplies this header. Do not trust a browser-provided guest ID or auth claim.
+      const key=await crypto.subtle.importKey('raw',new TextEncoder().encode(env.OPENAI_API_KEY),{name:'HMAC',hash:'SHA-256'},false,['sign']);
+      const hash=await crypto.subtle.sign('HMAC',key,new TextEncoder().encode(request.headers.get('CF-Connecting-IP')||'local'));
+      user={id:'guest:'+Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join('')};
+    }
     if (typeof user.id !== 'string' || !user.id) return json({ error: 'sign_in_required' }, 401);
     const quota = env.AI_LIMITS.get(env.AI_LIMITS.idFromName('production-budget'));
     const gate = await quota.fetch('https://limits.internal/consume', { method: 'POST', body: JSON.stringify({ user: user.id }) });
     if (!gate.ok) return json(await gate.json(), gate.status);
     const history = async (name, args = {}) => {
+      if(!auth){
+        const response=await quota.fetch('https://limits.internal/guest/'+(name==='if_ai_idea_context'?'context':'claim'),{method:'POST',body:JSON.stringify({user:user.id,titles:args.p_ideas?.map(idea=>idea.title)})});
+        if(!response.ok)throw Error('ideas_history_unavailable');return response.json();
+      }
       const response = await fetcher(env.SUPABASE_URL + '/rest/v1/rpc/' + name, { method: 'POST', signal: controller.signal,
         headers: { authorization: auth, apikey: env.SUPABASE_PUBLISHABLE_KEY, 'content-type': 'application/json' }, body: JSON.stringify(args) });
       if (!response.ok) throw Error('ideas_history_unavailable');
