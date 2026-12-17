@@ -18,7 +18,7 @@ export default {
     headers.set('x-content-type-options', 'nosniff');
     headers.set('referrer-policy', 'strict-origin-when-cross-origin');
     headers.set('permissions-policy', 'camera=(), microphone=(), geolocation=()');
-    headers.set('content-security-policy', "frame-ancestors 'none'; object-src 'none'; base-uri 'self'");
+    headers.set('content-security-policy', "default-src 'self'; script-src 'self' https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.78.0/dist/umd/supabase.js; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https://wogyedpfuxqvsmxkyhlt.supabase.co wss://wogyedpfuxqvsmxkyhlt.supabase.co; font-src 'self'; frame-src 'none'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests");
     headers.set('cache-control', url.pathname.endsWith('.png') || url.pathname.endsWith('.svg') ? 'public, max-age=86400' : 'no-cache');
     if (url.protocol === 'https:') headers.set('strict-transport-security', 'max-age=31536000');
     return new Response(source.body, { status: source.status, headers });

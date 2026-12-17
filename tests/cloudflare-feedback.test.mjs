@@ -25,3 +25,7 @@ test('feedback rejects spam, invalid email, oversized text and cross-origin writ
 test('message-only problem supplies required Google fields without asking the visitor',async()=>{
  const {env}=environment();const response=await handleFeedback(feedbackRequest(feedback({title:'',section:'',steps:'',email:''})),env,async(_url,init)=>{const body=new URLSearchParams(init.body);assert.equal(body.get('entry.668366734'),'Complete fixture details');assert.equal(body.get('entry.597855250'),'أخرى');assert.equal(body.get('entry.752290685'),'');return new Response('<div class="vHW8K">Your response has been recorded.</div>');});assert.equal(response.status,200);
 });
+
+test('spreadsheet formula prefixes remain escaped after leading whitespace',async()=>{
+ const {env}=environment();let forwarded;await handleFeedback(feedbackRequest(feedback({details:'  =IMPORTXML("https://example.invalid", "//a")'})),env,async(_url,init)=>{forwarded=new URLSearchParams(init.body).get('entry.1120111156');return new Response('<div class="vHW8K">Your response has been recorded.</div>');});assert.ok(forwarded.startsWith("'  ="));
+});

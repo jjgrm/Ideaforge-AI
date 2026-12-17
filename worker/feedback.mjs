@@ -22,7 +22,7 @@ export async function handleFeedback(request,env,fetcher=fetch){
     const body=new URLSearchParams({fvv:'1',pageHistory:'0'});
     for(const [key,id] of Object.entries(entries)){
         const value=key==='type'?(input.type==='problem'?'الإبلاغ عن مشكلة':'اقتراح'):responseFields[key];
-        body.set('entry.'+id,/^[=+\-@]/.test(value)?"'"+value:value);
+        body.set('entry.'+id,/^[\s\u0000-\u001f]*[=+\-@]/.test(value)?"'"+value:value);
     }
     try{
         const response=await fetcher(`https://docs.google.com/forms/d/e/${formId}/formResponse?hl=en`,{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:body.toString(),signal:AbortSignal.timeout(20000),redirect:'follow'});
