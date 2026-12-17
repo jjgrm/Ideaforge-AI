@@ -52,7 +52,7 @@
         <span dir="ltr">forgeidea <span class="brand-ai">AI</span></span>
     </a>
 
-<button type="button" id="open-feedback">اقتراحات ومشاكل</button></header>
+<button type="button" id="open-feedback">صندوق الاقتراحات و المشاكل</button></header>
 <section id="site-updates" class="site-updates" hidden aria-labelledby="updates-title">
     <h2 id="updates-title">مشرفين الموقع</h2>
     <div id="site-updates-list"></div>
@@ -413,20 +413,20 @@
     <script defer src="specialties.js"></script><script defer src="specialty-selector.js"></script>
     <script defer src="feedback.js"></script><script defer src="ps.js"></script><script defer src="review-chunks.js"></script><script defer src="ai-client.js"></script>
 <dialog id="feedback-dialog" dir="rtl" aria-labelledby="feedback-heading">
-<button type="button" id="close-feedback" class="dialog-close" aria-label="إغلاق الاقتراحات والمشاكل">×</button>
-<h2 id="feedback-heading">اقتراحات ومشاكل</h2>
+<button type="button" id="close-feedback" class="dialog-close" aria-label="إغلاق صندوق الاقتراحات و المشاكل">×</button>
+<h2 id="feedback-heading">صندوق الاقتراحات و المشاكل</h2>
 <p>شاركنا ما يساعدنا على تحسين الموقع. لا ترسل كلمات مرور أو بيانات حساسة. الردود خاصة بإدارة الموقع.</p>
 <form id="feedback-form">
-<label for="feedback-type">نوع الطلب</label><select id="feedback-type"><option value="suggestion">اقتراح</option><option value="problem">الإبلاغ عن مشكلة</option></select>
-<label for="feedback-details">التفاصيل</label><textarea id="feedback-details" required minlength="5" maxlength="6000" rows="5"></textarea>
-<div id="feedback-survey-fields" hidden>
+<label for="feedback-type">نوع الطلب</label><select id="feedback-type"><option value="suggestion">اقتراحات</option><option value="problem">مشاكل</option></select>
+<div id="feedback-survey-fields">
 <label for="feedback-title">عنوان مختصر</label><input id="feedback-title" minlength="3" maxlength="120">
 <label for="feedback-section">القسم المرتبط</label><select id="feedback-section"><option value="">اختر القسم</option><option>اقتراح فكرة</option><option>تطوير المشروع</option><option>مساحة مشروعي</option><option>الحساب والحفظ</option><option>التصميم وسهولة الاستخدام</option><option>أخرى</option></select>
-<div id="feedback-problem-fields" hidden><label for="feedback-steps">خطوات ظهور المشكلة</label><textarea id="feedback-steps" minlength="3" maxlength="3000" rows="3"></textarea></div>
+
 <label for="feedback-email">بريد للتواصل (اختياري)</label><input id="feedback-email" type="email" dir="ltr" maxlength="254" autocomplete="email">
 </div>
+<div id="feedback-details-field" hidden><label for="feedback-details">التفاصيل</label><textarea id="feedback-details" required minlength="5" maxlength="6000" rows="5"></textarea></div>
 <div class="feedback-trap" aria-hidden="true"><label for="feedback-website">اترك هذا الحقل فارغًا</label><input id="feedback-website" tabindex="-1" autocomplete="off"></div>
-<button id="feedback-submit" type="submit">متابعة الاستبيان</button>
+<button id="feedback-submit" type="submit">إرسال</button>
 </form><p id="feedback-status" role="status" aria-live="polite"></p>
 </dialog>
 </body>

@@ -10,7 +10,7 @@ export async function handleFeedback(request,env,fetcher=fetch){
     try{while(true){const part=await reader.read();if(part.done)break;bytes+=part.value.byteLength;if(bytes>18000){await reader.cancel();return json({error:'input_too_large'},413);}raw+=decoder.decode(part.value,{stream:true});}raw+=decoder.decode();}finally{reader.releaseLock();}
     let input;try{input=JSON.parse(raw);}catch{return json({error:'invalid_input'},400);}
     const valid=typeof input==='object'&&input&&!Array.isArray(input)&&['suggestion','problem'].includes(input.type)&&/^[a-f0-9-]{36}$/.test(input.id)&&
-        ['title','details','section','email','steps','website'].every(k=>typeof input[k]==='string')&&input.title.trim().length>=3&&input.title.length<=120&&input.details.trim().length>=5&&input.details.length<=6000&&input.section.length>0&&input.section.length<=80&&input.email.length<=254&&(!input.email||/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input.email))&&input.steps.length<=3000&&(input.type!=='problem'||input.steps.trim().length>=3)&&!input.website;
+        ['title','details','section','email','steps','website'].every(k=>typeof input[k]==='string')&&(input.type==='problem'||input.title.trim().length>=3)&&input.title.length<=120&&input.details.trim().length>=5&&input.details.length<=6000&&(input.type==='problem'||input.section.length>0)&&input.section.length<=80&&input.email.length<=254&&(!input.email||/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input.email))&&input.steps.length<=3000&&!input.website;
     if(!valid)return json({error:'invalid_input'},400);
     if(!env.AI_LIMITS)return json({error:'not_configured'},503);
     const limiter=env.AI_LIMITS.get(env.AI_LIMITS.idFromName('feedback'));
@@ -18,9 +18,10 @@ export async function handleFeedback(request,env,fetcher=fetch){
     const hash=await digest(JSON.stringify(input));
     const gate=await limiter.fetch('https://limits.internal/feedback',{method:'POST',body:JSON.stringify({id:input.id,hash,ip:await digest((env.OPENAI_API_KEY||'feedback')+':'+(request.headers.get('CF-Connecting-IP')||'local'))})});
     const admission=await gate.json();if(admission.received)return json({received:true,id:input.id});if(!gate.ok)return json({error:'rate_limited'},429);
+    const responseFields=input.type==='problem'?{...input,title:input.details.trim().slice(0,90),section:'أخرى',email:'',steps:''}:input;
     const body=new URLSearchParams({fvv:'1',pageHistory:'0'});
     for(const [key,id] of Object.entries(entries)){
-        const value=key==='type'?(input.type==='problem'?'الإبلاغ عن مشكلة':'اقتراح'):input[key];
+        const value=key==='type'?(input.type==='problem'?'الإبلاغ عن مشكلة':'اقتراح'):responseFields[key];
         body.set('entry.'+id,/^[=+\-@]/.test(value)?"'"+value:value);
     }
     try{

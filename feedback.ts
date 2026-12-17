@@ -2,26 +2,35 @@
     const get=<T extends HTMLElement>(id:string)=>document.getElementById(id) as T;
     const dialog=get<HTMLDialogElement>('feedback-dialog'),form=get<HTMLFormElement>('feedback-form');
     const details=get<HTMLTextAreaElement>('feedback-details'),type=get<HTMLSelectElement>('feedback-type');
-    const title=get<HTMLInputElement>('feedback-title'),section=get<HTMLSelectElement>('feedback-section'),email=get<HTMLInputElement>('feedback-email'),steps=get<HTMLTextAreaElement>('feedback-steps');
+    const title=get<HTMLInputElement>('feedback-title'),section=get<HTMLSelectElement>('feedback-section'),email=get<HTMLInputElement>('feedback-email');
     const status=get('feedback-status'),submit=get<HTMLButtonElement>('feedback-submit');
-    let expanded=false,busy=false,receipt=crypto.randomUUID();
+    let busy=false,receipt=crypto.randomUUID();
     const key='forgeidea:feedback-draft:v1';
-    function stash():void{try{sessionStorage.setItem(key,JSON.stringify({type:type.value,details:details.value,title:title.value,section:section.value,email:email.value,steps:steps.value,receipt}));}catch{}}
-    try{const saved=JSON.parse(sessionStorage.getItem(key)||'null');if(saved){for(const [field,node] of Object.entries({type,details,title,section,email,steps}))node.value=String(saved[field]||'');if(/^[\da-f-]{36}$/.test(saved.receipt))receipt=saved.receipt;}}catch{}
-    function refresh():void{get('feedback-problem-fields').hidden=type.value!=='problem';steps.required=expanded&&type.value==='problem';stash();}
-    type.addEventListener('change',refresh);form.addEventListener('input',()=>{if(!busy)receipt=crypto.randomUUID();stash();});
-    get('open-feedback').addEventListener('click',()=>{dialog.showModal();details.focus();refresh();});
+    function stash():void{try{sessionStorage.setItem(key,JSON.stringify({type:type.value,details:details.value,title:title.value,section:section.value,email:email.value,receipt}));}catch{}}
+    try{const saved=JSON.parse(sessionStorage.getItem(key)||'null');if(saved){for(const [field,node] of Object.entries({type,details,title,section,email}))node.value=String(saved[field]||'');if(/^[\da-f-]{36}$/.test(saved.receipt))receipt=saved.receipt;}}catch{}
+    function refresh():void{
+        const problem=type.value==='problem';
+        get('feedback-survey-fields').hidden=problem;
+        title.required=!problem;section.required=!problem;email.disabled=problem;
+        get('feedback-details-field').hidden=!problem&&!section.value;
+        details.required=problem||!!section.value;
+        submit.textContent='إرسال';stash();
+    }
+    type.addEventListener('change',()=>{receipt=crypto.randomUUID();status.textContent='';refresh();});
+    section.addEventListener('change',refresh);
+    form.addEventListener('input',()=>{if(!busy)receipt=crypto.randomUUID();stash();});
+    get('open-feedback').addEventListener('click',()=>{refresh();dialog.showModal();(type.value==='problem'?details:title).focus();});
+    refresh();
     get('close-feedback').addEventListener('click',()=>{stash();dialog.close();});
     form.addEventListener('submit',async event=>{
         event.preventDefault();if(busy||!form.reportValidity())return;
-        if(!expanded){expanded=true;get('feedback-survey-fields').hidden=false;title.required=true;section.required=true;if(!title.value)title.value=details.value.trim().slice(0,90);submit.textContent='إرسال';refresh();title.focus();return;}
         busy=true;submit.disabled=true;status.textContent='جارٍ إرسال الرد والتأكد من استلامه…';stash();
         form.querySelectorAll<HTMLInputElement|HTMLSelectElement|HTMLTextAreaElement>('input,select,textarea').forEach(field=>field.disabled=true);
         try{
-            const response=await fetch('/api/feedback',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({id:receipt,type:type.value,title:title.value.trim(),details:details.value.trim(),section:section.value,email:email.value.trim(),steps:type.value==='problem'?steps.value.trim():'',website:get<HTMLInputElement>('feedback-website').value})});
+            const response=await fetch('/api/feedback',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({id:receipt,type:type.value,title:type.value==='problem'?'':title.value.trim(),details:details.value.trim(),section:type.value==='problem'?'':section.value,email:type.value==='problem'?'':email.value.trim(),steps:'',website:get<HTMLInputElement>('feedback-website').value})});
             const data=await response.json();if(!response.ok||data.received!==true||data.id!==receipt)throw Error('not_received');
             status.textContent='وصل ردك بنجاح. شكرًا لمساعدتنا على تحسين الموقع. رقم الطلب: '+receipt;
-            form.reset();expanded=false;get('feedback-survey-fields').hidden=true;title.required=false;section.required=false;steps.required=false;submit.textContent='متابعة الاستبيان';receipt=crypto.randomUUID();try{sessionStorage.removeItem(key);}catch{}
+            form.reset();refresh();receipt=crypto.randomUUID();try{sessionStorage.removeItem(key);}catch{}
         }catch{status.textContent='لم نتمكن من تأكيد وصول الرد. احتفظنا برسالتك؛ حاول الإرسال مجددًا.';stash();}
         finally{busy=false;submit.disabled=false;form.querySelectorAll<HTMLInputElement|HTMLSelectElement|HTMLTextAreaElement>('input,select,textarea').forEach(field=>field.disabled=false);}
     });

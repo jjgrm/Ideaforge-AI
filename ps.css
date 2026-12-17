@@ -738,3 +738,5 @@ body.dark-mode #idea-form .duration-combined{background:#2c2822}
 #feedback-submit{margin-top:12px;background:var(--submit-bg);color:var(--submit-text)}
 .feedback-trap{position:absolute;left:0;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 @media(max-width:600px){#feedback-dialog{padding:20px}.site-header .site-brand{flex:1}#open-feedback{padding:10px;font-size:13px}}
+
+#feedback-details-field{display:grid;gap:10px}
