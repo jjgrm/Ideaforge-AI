@@ -328,6 +328,36 @@ let projectVersion = 0;
 let projects: Project[] = [];
 let activeProjectId: string | null = null;
 let taskRows: Task[] = [];
+interface SealedReport {v:number;iv:string;data:string}
+type ReportContents=Pick<CodeReport,'code_snippet'|'change_request'|'results_text'|'results'>;
+async function vault<T>(owner:string,operation:'seal'|'open',value:unknown):Promise<T>{
+    const version=identityVersion;
+    const active=(await db().auth.getSession()).data?.session;
+    if(!active?.access_token||active.user.id!==owner||!isCurrent(owner,version))throw Error('تغيّر الحساب.');
+    const response=await fetch('/api/report-vault',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+active.access_token},body:JSON.stringify({owner,operation,value})});
+    if(!response.ok)throw Error(response.status===413?'التقرير أكبر من حد الحفظ المشفر.':'تعذّر الوصول إلى خدمة التشفير. حاول مجددًا.');
+    const result=await response.json();
+    if(!result.value||!isCurrent(owner,version))throw Error('تعذّرت استعادة التقرير.');
+    return result.value as T;
+}
+async function lockReport(owner:string,content:ReportContents){
+    const sealed=await vault<SealedReport>(owner,'seal',content);
+    if(sealed.v!==1||!sealed.data||!sealed.iv)throw Error('تعذّر التشفير.');
+    return {code_snippet:'مشفّر',change_request:'',results_text:'مشفّر',results:{kind:content.results?.kind,sealed}};
+}
+async function unlockReport(owner:string,row:CodeReport):Promise<CodeReport>{
+    const meta=row.results as {sealed?:SealedReport;data?:{sealed?:SealedReport};workflow_state?:string}|undefined;
+    const sealed=meta?.sealed??meta?.data?.sealed;
+    if(!sealed)return row;
+    const content=await vault<ReportContents>(owner,'open',sealed);
+    return {...row,code_snippet:content.code_snippet,change_request:content.change_request,results_text:content.results_text,
+        results:{...content.results,...(meta?.workflow_state?{workflow_state:meta.workflow_state}:{})}};
+}
+async function unlockPage(owner:string,rows:CodeReport[]){
+    const result:CodeReport[]=[];
+    for(let i=0;i<rows.length;i+=4)result.push(...await Promise.all(rows.slice(i,i+4).map(row=>unlockReport(owner,row))));
+    return result;
+}
 let reportRows: CodeReport[] = [];
 let authMode: "login" | "signup" = "login";
 let authBusy = false;
@@ -514,7 +544,9 @@ async function loadWorkspace(version = identityVersion): Promise<void> {
         if (reports.error) throw reports.error;
         element("account-name").textContent = profile.data?.display_name.trim() || "حسابي";
         projects = projectRows;
-        reportRows = reports.data ?? [];
+        const decrypted=await unlockPage(owner,reports.data??[]);
+        if(!isCurrent(owner,version))return;
+        reportRows=decrypted;
         hasMoreReports = reportRows.length === 20;
         renderProjectPicker();
         renderReports();
@@ -693,7 +725,7 @@ function renderReports(): void {
         article.append(title, date, request, code, notes);
         const saved=(report as CodeReport&{results?:{data?:{correctedCode?:string}}}).results?.data?.correctedCode;
         if(saved){const download=document.createElement('button');download.type='button';download.textContent='تنزيل التطوير المحفوظ كاملًا';download.onclick=()=>{const url=URL.createObjectURL(new Blob([saved],{type:'text/plain;charset=utf-8'}));const link=document.createElement('a');link.href=url;link.download='project-development.txt';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};article.append(download);}
-        if(working){const finish=document.createElement('button');finish.type='button';finish.textContent='تم الانتهاء';finish.addEventListener('click',async()=>{const owner=session?.user.id,version=identityVersion;if(!owner)return;finish.disabled=true;try{const result=await db().rpc?.('if_finish_development',{p_report:report.id});if(!isCurrent(owner,version))return;if(!result||result.error)throw result?.error??new Error('Missing report');const index=reportRows.findIndex(r=>r.id===report.id);if(index>=0)reportRows[index]=result.data as CodeReport;renderReports();(window as unknown as {IdeaForgeDevelopmentFinished?:(id:string)=>void}).IdeaForgeDevelopmentFinished?.(report.id);message('workspace-status','تم الانتهاء. التقرير محفوظ في «تطويراتي».');}catch(error){message('workspace-status',errorText(error),true);finish.disabled=false;}});article.append(finish);activeContainer.append(article);}else container.append(article);
+        if(working){const finish=document.createElement('button');finish.type='button';finish.textContent='تم الانتهاء';finish.addEventListener('click',async()=>{const owner=session?.user.id,version=identityVersion;if(!owner)return;finish.disabled=true;try{const result=await db().rpc?.('if_finish_development',{p_report:report.id});if(!isCurrent(owner,version))return;if(!result||result.error)throw result?.error??new Error('Missing report');const index=reportRows.findIndex(r=>r.id===report.id);const updated=await unlockReport(owner,result.data as CodeReport);if(!isCurrent(owner,version))return;if(index>=0)reportRows[index]=updated;renderReports();(window as unknown as {IdeaForgeDevelopmentFinished?:(id:string)=>void}).IdeaForgeDevelopmentFinished?.(report.id);message('workspace-status','تم الانتهاء. التقرير محفوظ في «تطويراتي».');}catch(error){message('workspace-status',errorText(error),true);finish.disabled=false;}});article.append(finish);activeContainer.append(article);}else container.append(article);
     }
     element('workspace-active-developments').hidden=!developments.some(r=>r.results?.workflow_state==='active');
     element("workspace-no-reports").hidden = developments.some(r=>r.results?.workflow_state!=='active');
@@ -732,15 +764,14 @@ async function saveCurrentReport(): Promise<void> {
     updatePrivateControls();
     message("report-save-status", "جارٍ حفظ التقرير…");
     try {
-        const result = await db().from("code_reports").insert({
-            project_id: projectId, code_snippet: snippet, change_request: request,
-            results: { kind: request ? "request_example" : "regex_review", text: notes, version: 1 },
-            results_text: notes
-        }).select("*").single();
+        const locked=await lockReport(owner,{code_snippet:snippet,change_request:request,results_text:notes,
+            results:{kind:request?'request_example':'regex_review',text:notes,version:1} as CodeReport['results']});
+        if(!isCurrent(owner,version))return;
+        const result=await db().from("code_reports").insert({project_id:projectId,...locked}).select("*").single();
         if (!isCurrent(owner, version)) return;
         if (result.error) throw result.error;
         if (!result.data) throw new Error("Missing saved report");
-        reportRows.unshift(result.data);
+        const restored=await unlockReport(owner,result.data);if(!isCurrent(owner,version))return;reportRows.unshift(restored);
         lastSavedFingerprint = fingerprint;
         renderReports();
         saveReport.hidden = true;
@@ -769,7 +800,8 @@ moreReports.addEventListener("click", async () => {
             .order("created_at", { ascending: false }).order("id", { ascending: false }).range(reportRows.length, reportRows.length + 19);
         if (!isCurrent(owner, version)) return;
         if (result.error) throw result.error;
-        const rows = result.data ?? [];
+        const rows = await unlockPage(owner,result.data??[]);
+        if(!isCurrent(owner,version))return;
         const known = new Set(reportRows.map(row => row.id));
         reportRows.push(...rows.filter(row => !known.has(row.id)));
         hasMoreReports = rows.length === 20;
@@ -975,7 +1007,7 @@ updatePrivateControls();
 (window as unknown as {IdeaForgeAI:unknown}).IdeaForgeAI={
  project:()=>projects.find(p=>p.id===activeProjectId)??null,
  setPlan:(plan:ExecutionPlan,id:string)=>{if(activeProjectId===id&&plan.phases?.length===5){executionPlans.set(id,plan);renderTasks();}},
- async loadPlan(id:string){const owner=session?.user.id,version=identityVersion;if(!owner)return null;const result=await db().from('code_reports').select('*').eq('owner_id',owner).eq('project_id',id).eq('results->>kind','gemini_plan').order('created_at',{ascending:false}).range(0,0);if(!isCurrent(owner,version)||activeProjectId!==id)return null;if(result.error)throw new Error(errorText(result.error));const saved=result.data?.[0] as (CodeReport&{results?:{data?:ExecutionPlan}})|undefined;if(saved&&!reportRows.some(r=>r.id===saved.id))reportRows.unshift(saved);return saved?.results?.data??null;},
+ async loadPlan(id:string){const owner=session?.user.id,version=identityVersion;if(!owner)return null;const result=await db().from('code_reports').select('*').eq('owner_id',owner).eq('project_id',id).eq('results->>kind','gemini_plan').order('created_at',{ascending:false}).range(0,0);if(!isCurrent(owner,version)||activeProjectId!==id)return null;if(result.error)throw new Error(errorText(result.error));const restored=result.data?.[0]?await unlockReport(owner,result.data[0]):undefined;if(!isCurrent(owner,version)||activeProjectId!==id)return null;const saved=restored as (CodeReport&{results?:{data?:ExecutionPlan}})|undefined;if(saved&&!reportRows.some(r=>r.id===saved.id))reportRows.unshift(saved);return saved?.results?.data??null;},
  plans:()=>reportRows.filter(r=>(r as CodeReport & {results?:{kind?:string}}).results?.kind==='gemini_plan'),
  async request(kind:string,payload:unknown){
   const configuredEndpoint=environment.IDEAFORGE_AI?.endpoint?.trim();
@@ -996,14 +1028,19 @@ updatePrivateControls();
  },
  async saveDevelopment(output:unknown,rendered:string,code:string,request:string,key:string,projectId:string|null){
   const owner=requireAccount();if(!owner||!workspaceReady)throw new Error('انتظر استعادة بيانات الحساب ثم حاول الحفظ.');const version=identityVersion;
-  const result=await db().rpc?.('if_save_development',{p_key:key,p_project:projectId,p_output:output,p_rendered:rendered,p_code:code,p_request:request});
-  if(!isCurrent(owner,version))throw new Error('تغيّر الحساب.');if(!result||result.error)throw result?.error??new Error('لم يكتمل الحفظ التلقائي.');const report=result.data as CodeReport;if(!report?.id)throw new Error('لم يكتمل الحفظ التلقائي.');const index=reportRows.findIndex(r=>r.id===report.id);if(index>=0)reportRows[index]=report;else reportRows.unshift(report);renderReports();tabs[2]?.click();return report.id;
+  const locked=await lockReport(owner,{code_snippet:code,change_request:request,results_text:rendered,results:{kind:'gemini_review',data:output} as CodeReport['results']});
+  if(!isCurrent(owner,version))throw Error('تغيّر الحساب.');
+  const result=await db().rpc?.('if_save_development',{p_key:key,p_project:projectId,p_output:{sealed:locked.results.sealed,summary:'تقرير مشفّر',correctedCode:''},p_rendered:locked.results_text,p_code:locked.code_snippet,p_request:''});
+  if(!isCurrent(owner,version))throw new Error('تغيّر الحساب.');if(!result||result.error)throw result?.error??new Error('لم يكتمل الحفظ التلقائي.');const report=await unlockReport(owner,result.data as CodeReport);if(!isCurrent(owner,version)||!report?.id)throw new Error('لم يكتمل الحفظ التلقائي.');const index=reportRows.findIndex(r=>r.id===report.id);if(index>=0)reportRows[index]=report;else reportRows.unshift(report);renderReports();tabs[2]?.click();return report.id;
  },
  async save(kind:string,output:unknown,rendered:string,code='خطة مشروع',request=''){
   const owner=requireAccount();if(!owner||!workspaceReady)throw new Error('انتظر استعادة بيانات الحساب ثم حاول الحفظ.');const version=identityVersion;
   const snippet=new TextEncoder().encode(code).length<=51200?code:'محتوى يتجاوز حد التخزين؛ النص الأصلي غير مخزن. المحفوظ هو التقرير فقط.';
-  const result=await db().from('code_reports').insert({project_id:activeProjectId,title:kind==='gemini_plan'?'خطة تنفيذ المشروع':'تقرير التطوير',code_snippet:snippet||'خطة مشروع',change_request:request,results:{kind,data:output},results_text:rendered.slice(0,100000)}).select('*').single();
-  if(!isCurrent(owner,version))throw new Error('تغيّر الحساب.');if(result.error)throw new Error(errorText(result.error));if(!result.data)throw new Error('لم يكتمل الحفظ.');reportRows.unshift(result.data);renderReports();
+  const target=activeProjectId;
+  const locked=await lockReport(owner,{code_snippet:snippet||'خطة مشروع',change_request:request,results:{kind,data:output} as CodeReport['results'],results_text:rendered.slice(0,100000)});
+  if(!isCurrent(owner,version)||target!==activeProjectId)throw Error('تغيّر المشروع.');
+  const result=await db().from('code_reports').insert({project_id:target,title:kind==='gemini_plan'?'خطة تنفيذ المشروع':'تقرير التطوير',...locked}).select('*').single();
+  if(!isCurrent(owner,version))throw new Error('تغيّر الحساب.');if(result.error)throw new Error(errorText(result.error));if(!result.data)throw new Error('لم يكتمل الحفظ.');const restored=await unlockReport(owner,result.data);if(!isCurrent(owner,version))return;reportRows.unshift(restored);renderReports();
  }
 };
 })();

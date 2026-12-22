@@ -78,7 +78,7 @@ function dom() {
     document.body = document.querySelector('body');
     return { document, ids };
 }
-const user = id => ({ user: { id, user_metadata: { display_name: 'Metadata ' + id } } });
+const user = id => ({ access_token:'fixture-'+id,user: { id, user_metadata: { display_name: 'Metadata ' + id } } });
 function backend(initial = null) {
     const state = { session: initial, callback: null, calls: [], failTask: false, failReport: false,
         holdReadA: null, heldReads: [], holdReport: false, heldReports: [], signup: null };
@@ -136,7 +136,12 @@ async function app(initial = null, sdk = true, suppliedBackend = null) {
     const sessionValues=new Map();let redirected='';
     const context = { document: tree.document, HTMLElement: Element, HTMLInputElement: Input,
         HTMLTextAreaElement: TextArea, HTMLSelectElement: Select, HTMLProgressElement: Progress,
-        TextEncoder, URL, URLSearchParams, setTimeout, console,fetch:(...args)=>api.state.fetch(...args),confirm:()=>!!api.state.confirmReplace,
+        TextEncoder, URL, URLSearchParams, setTimeout, console,fetch:async(...args)=>{
+          if(args[0]!=='/api/report-vault')return api.state.fetch(...args);
+          const {operation,value,owner}=JSON.parse(args[1].body);
+          const {protect}=await import('../worker/vault.mjs');
+          return Response.json({value:await protect(owner,operation,value,{REPORT_KEY_V1:'ab'.repeat(32)})});
+        },confirm:()=>!!api.state.confirmReplace,
         sessionStorage:{getItem(key){return sessionValues.get(key)??null;},setItem(key,value){sessionValues.set(key,value);},removeItem(key){sessionValues.delete(key);}},crypto:{randomUUID:()=> '1b45d9c2-0ba7-48d7-8da5-165ac00f5831'},
         location: { protocol: 'http:', origin: 'http://127.0.0.1:3000', pathname: '/', search: '', hash: '',assign(value){redirected=value;} },
         localStorage: { getItem() { return null; }, setItem() {} } };
@@ -221,6 +226,7 @@ test('task progress changes only after success and rolls back on failure', async
 test('analysis saves one report and duplicate analysis does not insert again', async () => {
     const a = await app(user('A')); a.get('code-snippet').value = 'var x = 1;';
     await a.get('analyze-code').click(); await settle();
+    for(let n=0;n<50&&a.get('report-save-status').textContent.includes('جارٍ');n++)await settle();
     assert.match(a.get('report-save-status').textContent, /تم حفظ/);
     await a.get('analyze-code').click(); await settle();
     assert.equal(a.api.state.calls.filter(c => c.table === 'code_reports' && c.operation === 'insert').length, 1);
@@ -232,6 +238,7 @@ test('failed report write keeps the result and offers a working retry', async ()
     assert.equal(a.get('save-report').hidden, false); assert.equal(a.get('code-results').hidden, false);
     assert.equal(a.get('report-save-status').dataset.error, 'true');
     a.api.state.failReport = false; await a.get('save-report').click(); await settle();
+    for(let n=0;n<50&&a.get('report-save-status').textContent.includes('جارٍ');n++)await settle();
     assert.match(a.get('report-save-status').textContent, /تم حفظ/);
 });
 test('a delayed response from the previous account cannot overwrite the new account', async () => {

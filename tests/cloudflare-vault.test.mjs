@@ -24,3 +24,8 @@ test('vault binds to verified owner and returns no-store responses',async()=>{
  assert.equal((await send('B','open',value)).status,403);
  assert.deepEqual((await (await send('A','open',value)).json()).value,content);
 });
+test('production readiness tests a fresh sample without stored fixtures',async()=>{
+ const {recoveryReady}=await import('../worker/vault.mjs');
+ assert.equal(await recoveryReady(env),true);
+ assert.equal(await recoveryReady({}),false);
+});
