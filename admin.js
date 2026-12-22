@@ -218,9 +218,9 @@
         document.querySelectorAll('[data-permission]').forEach(x => x.hidden = !can(x.dataset.permission ?? ''));
         el('admins-nav').hidden = data.account.role !== 'owner';
         renderAnalytics();
-        table('users-table', [['معرف الحساب', r => r.account_code], ['الاسم', r => r.name], ['البريد', r => r.email], ['كلمة المرور', r => r.has_password ? 'محفوظة · لا تُعرض' : 'لم تُضبط'], ['تأكيد البريد', r => r.confirmed ? 'مؤكد' : 'غير مؤكد'], ['آخر دخول', r => date(r.last_sign_in_at)], ['إنشاء الحساب', r => date(r.created_at)]], data.users ?? []);
-        table('projects-table', [['المشروع', r => r.title], ['الوصف', r => r.description], ['البريد', r => r.email], ['التقدم', r => `${r.completed} / ${r.total}`], ['الإنشاء', r => date(r.created_at)]], data.projects ?? []);
-        table('reports-table', [['التقرير', r => String(r.title ?? '').replace(/ — Gemini/g, '')], ['طلب التغيير', r => r.change_request], ['المشروع', r => r.project], ['البريد', r => r.email], ['التاريخ', r => date(r.created_at)]], data.reports ?? []);
+        table('users-table', [['معرف الحساب', r => r.account_code], ['تأكيد البريد', r => r.confirmed ? 'مؤكد' : 'غير مؤكد'], ['إنشاء الحساب', r => date(r.created_at)]], data.users ?? []);
+        table('projects-table', [['التقدم', r => `${r.completed} / ${r.total}`], ['الإنشاء', r => date(r.created_at)]], data.projects ?? []);
+        table('reports-table', [['تاريخ التقرير', r => date(r.created_at)]], data.reports ?? []);
         table('activity-table', [['العملية', r => events[String(r.action)] ?? r.action], ['المشرف', r => r.username], ['التاريخ', r => date(r.created_at)]], data.activity ?? []);
         renderUpdates();
         renderAdmins();

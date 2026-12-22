@@ -44,12 +44,12 @@ test('admin gate does not reveal a dashboard without a validated session',async(
     const a=await app();assert.equal(a.get('admin-shell').hidden,true);assert.equal(a.calls.length,0);
 });
 test('validated dashboard treats account and user text as text, then logout clears data and revokes token',async()=>{
-    const a=await app('test-token');assert.equal(a.get('admin-status').textContent,'');assert.equal(a.get('admin-shell').hidden,false);assert.equal(a.get('admin-label').textContent,account().username);assert.match(a.get('users-table').textContent,/<script>/);
+    const a=await app('test-token');assert.equal(a.get('admin-status').textContent,'');assert.equal(a.get('admin-shell').hidden,false);assert.equal(a.get('admin-label').textContent,account().username);assert.doesNotMatch(a.get('users-table').textContent,/<script>/);
     await a.get('admin-logout').click();await settle();assert.equal(a.get('admin-shell').hidden,true);assert.equal(a.get('users-table').textContent,'');assert.equal(a.store.size,0);assert.equal(a.calls.at(-1).name,'if_admin_logout');
 });
 
-test('account directory shows short IDs and dates, and only a password state',async()=>{
- const d=dashboard();d.users=[{account_code:'IF-ABC234',name:'Test account',email:'test@ideaforge.invalid',created_at:'2026-10-20T10:00:00Z',last_sign_in_at:'2026-10-22T10:00:00Z',confirmed:true,has_password:true}];const a=await app('test-token',d);const rendered=a.get('users-table').textContent;assert.match(rendered,/IF-ABC234/);assert.match(rendered,/Test account/);assert.match(rendered,/محفوظة/);assert.doesNotMatch(rendered,/password_hash|encrypted_password/);
+test('account directory omits customer identity and password state',async()=>{
+ const d=dashboard();d.users=[{account_code:'IF-ABC234',name:'Test account',email:'test@ideaforge.invalid',created_at:'2026-10-20T10:00:00Z',last_sign_in_at:'2026-10-22T10:00:00Z',confirmed:true,has_password:true}];const a=await app('test-token',d);const rendered=a.get('users-table').textContent;assert.match(rendered,/IF-ABC234/);assert.doesNotMatch(rendered,/Test account|test@ideaforge|محفوظة/);assert.doesNotMatch(rendered,/password_hash|encrypted_password/);
 });
 test('helper sidebar and overview reflect granted sections only',async()=>{
     const a=await app('test-token',dashboard('admin',['projects']));assert.equal(a.get('admins-nav').hidden,true);assert.equal(a.get('analytics-content').hidden,true);
@@ -69,3 +69,10 @@ test('content controls offer edit and delete only and theme toggles',async()=>{c
 
 
 test('single new-post button submits publication rather than clearing the form',async()=>{const a=await app('test-token');a.get('update-title').value='Announcement';a.get('update-body').value='Text to publish';assert.equal(a.get('update-new'),undefined);assert.equal(a.get('publish-update').textContent,'منشور جديد');await a.get('update-form').emit('submit');await settle();const call=a.calls.find(x=>x.name==='if_admin_save_update');assert.equal(call.args.p_title,'Announcement');assert.equal(call.args.p_body,'Text to publish');assert.equal(call.args.p_published,true);assert.equal(call.args.p_id,null);});
+
+test('customer project and report content stays out of admin tables',async()=>{
+ const d=dashboard();d.projects=[{title:'privateTitle',description:'privateDescription',email:'privateEmail',completed:1,total:5}];d.reports=[{title:'privateReport',project:'privateProject',change_request:'privateRequest',email:'privateEmail'}];
+ const a=await app('test-token',d);
+ assert.match(a.get('projects-table').textContent,/1 \/ 5/);
+ for(const id of ['projects-table','reports-table'])assert.doesNotMatch(a.get(id).textContent,/private/);
+});
