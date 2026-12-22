@@ -1,4 +1,4 @@
-import {reportVault,recoveryReady} from './vault.mjs';
+import {reportVault,recoveryReady,protect} from './vault.mjs';
 import { handleFeedback } from './feedback.mjs';
 import { handleAI, json } from './openai.mjs';
 export { AILimits } from './limits.mjs';
@@ -10,6 +10,14 @@ export default {
     const url = new URL(request.url);
     if (url.pathname === '/api/report-vault') {
       if(!await recoveryReady(env))return json({error:'vault_unavailable'},503);
+      if(request.method==='HEAD' && request.headers.has('x-recovery-check')){
+        let match=false;
+        try {
+          const data=request.headers.get('x-recovery-check');
+          if(data.length<400)match=await protect('recovery-test','open',JSON.parse(data),env)==='forge-recovery-v1';
+        }catch{}
+        return new Response(null,{status:match?204:409,headers:{'cache-control':'no-store'}});
+      }
       if(request.method==='HEAD')return new Response(null,{status:204,headers:{'cache-control':'no-store'}});
       return reportVault(request,env);
     }

@@ -275,7 +275,7 @@
         if (!sealed)
             return row;
         const content = await vault(owner, 'open', sealed);
-        return { ...row, code_snippet: content.code_snippet, change_request: content.change_request, results_text: content.results_text,
+        return { ...row, title: content.title ?? row.title, code_snippet: content.code_snippet, change_request: content.change_request, results_text: content.results_text,
             results: { ...content.results, ...(meta?.workflow_state ? { workflow_state: meta.workflow_state } : {}) } };
     }
     async function unlockPage(owner, rows) {
@@ -480,6 +480,17 @@
             setTimeout(() => { void loadWorkspace(version); }, 0);
         }
     }
+    async function restorePrivate(owner, table, row) {
+        const box = row.private_box;
+        if (!box)
+            return row;
+        const saved = await vault(owner, 'open', box);
+        if (saved.table !== table || saved.id !== row.id)
+            throw Error('تعذّر التحقق من السجل.');
+        const allowed = table === 'profiles' ? ['display_name'] : table === 'project_tasks' ? ['title'] : ['title', 'description', 'skills', 'specialty', 'subspecialty', 'goal', 'budget_sar', 'duration_count', 'duration_unit', 'available_weeks'];
+        const fields = Object.fromEntries(Object.entries(saved.fields).filter(([k]) => allowed.includes(k)));
+        return { ...row, ...fields };
+    }
     async function allProjects(owner) {
         const rows = [];
         for (let offset = 0;; offset += 100) {
@@ -488,7 +499,8 @@
             if (result.error)
                 throw result.error;
             const page = result.data ?? [];
-            rows.push(...page);
+            for (let i = 0; i < page.length; i += 4)
+                rows.push(...await Promise.all(page.slice(i, i + 4).map(row => restorePrivate(owner, 'projects', row))));
             if (page.length < 100)
                 return rows;
         }
@@ -503,7 +515,7 @@
         message("workspace-status", "جارٍ تحميل المشاريع والتقارير…");
         try {
             const [profile, projectRows, reports] = await Promise.all([
-                db().from("profiles").select("id,display_name").eq("id", owner).single(),
+                db().from("profiles").select("*").eq("id", owner).single(),
                 allProjects(owner),
                 db().from("code_reports").select("*").eq("owner_id", owner)
                     .order("created_at", { ascending: false }).order("id", { ascending: false }).range(0, 19)
@@ -514,7 +526,10 @@
                 throw profile.error;
             if (reports.error)
                 throw reports.error;
-            element("account-name").textContent = profile.data?.display_name.trim() || "حسابي";
+            const restoredProfile = profile.data ? await restorePrivate(owner, 'profiles', profile.data) : null;
+            if (!isCurrent(owner, version))
+                return;
+            element("account-name").textContent = restoredProfile?.display_name.trim() || "حسابي";
             projects = projectRows;
             const decrypted = await unlockPage(owner, reports.data ?? []);
             if (!isCurrent(owner, version))
@@ -681,7 +696,10 @@
             return;
         if (result.error)
             throw result.error;
-        taskRows = result.data ?? [];
+        const restoredTasks = await Promise.all((result.data ?? []).map(row => restorePrivate(owner, 'project_tasks', row)));
+        if (!isCurrent(owner, version) || selectionVersion !== projectVersion)
+            return;
+        taskRows = restoredTasks;
         renderTasks();
         rememberProject(owner, id);
         message("workspace-status", taskRows.length === 5 ? "" : "لم تكتمل مهام المشروع. أعد تحميل البيانات.", taskRows.length !== 5);
