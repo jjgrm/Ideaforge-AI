@@ -633,12 +633,15 @@
             if (reports.error)
                 throw reports.error;
             if (profile.data && !profile.data.private_box && !profile.data.display_name.trim()) {
-                const name = pendingName.get(owner);
+                const name = pendingName.get(owner) || window.prompt('اكتب الاسم الظاهر لحفظه مشفّرًا في حسابك')?.trim().slice(0, 100);
                 if (name) {
+                    pendingName.set(owner, name);
                     const box = await vault(owner, 'seal', { table: 'profiles', id: owner, fields: { display_name: name } });
                     if (!isCurrent(owner, version))
                         return;
                     const written = await db().rpc?.('if_initialize_private_name', { p_box: box });
+                    if (!isCurrent(owner, version))
+                        return;
                     if (!written || written.error || !written.data)
                         throw Error('تعذّر حفظ الاسم. أعد تحميل بياناتك.');
                     profile.data = written.data;
@@ -1252,6 +1255,7 @@
             if (result.data?.session) {
                 if (mode === 'signup') {
                     pendingName.set(result.data.session.user.id, authName.value.trim());
+                    authName.value = '';
                     applySession(result.data.session, true);
                 }
                 else

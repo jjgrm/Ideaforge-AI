@@ -21,6 +21,7 @@ class Element {
     set textContent(text) { this._text = String(text); this.childNodes = []; }
     append(...nodes) { for (let n of nodes) { if (typeof n === 'string') { const t = new Element('#text'); t._text = n; n = t; } n.parent = this; this.childNodes.push(n); } }
     replaceChildren(...nodes) { this._text = ''; this.childNodes = []; this.append(...nodes); }
+    removeAttribute(name) { delete this.attributes[name]; }
     setAttribute(name, value) { this.attributes[name] = String(value); }
     addEventListener(name, fn) { (this.listeners[name] ??= []).push(fn); }
     async emit(name) { const event = { currentTarget: this, target: this, preventDefault() {} }; await Promise.all((this.listeners[name] ?? []).map(fn => fn(event))); }
@@ -334,3 +335,24 @@ test('signup sends no name to auth and restores protected display name',async()=
  assert.equal(a.get('account-name').textContent,'اسم تجريبي');
 });
 
+
+test('verified authenticator challenge precedes workspace restoration',async()=>{
+ const api=backend(user('A'));let verified=false;
+ api.auth.mfa={
+  getAuthenticatorAssuranceLevel:async()=>({data:{currentLevel:verified?'aal2':'aal1',nextLevel:'aal2'}}),
+  listFactors:async()=>({data:{totp:[{id:'fixture'}]}}),
+  challengeAndVerify:async()=>{verified=true;return {error:null}}
+ };
+ const a=await app(null,true,api);
+ assert.equal(a.get('mfa-dialog').open,true);
+ assert.ok(!api.state.calls.some(c=>c.table==='projects'));
+ await a.get('mfa-form').emit('submit');await settle();
+ assert.equal(a.get('mfa-dialog').open,false);
+ assert.equal(a.get('workspace-tasks').children.length,5);
+});
+test('a failed seal never archives the current project',async()=>{
+ const api=backend(user('A'));api.state.confirmReplace=true;
+ const a=await app(null,true,api);a.context.fetch=async()=>Response.json({}, {status:503});
+ await a.buttons[1].click();await settle();
+ assert.equal(api.tables.projects[0].archived,false);assert.equal(api.state.privateRows,undefined);
+});
