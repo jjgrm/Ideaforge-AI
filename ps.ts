@@ -464,6 +464,7 @@ async function updateAdminNavigation(owner: string, version: number): Promise<vo
         element('open-admin-panel').hidden=!!result.error || !(result.data as {is_admin?:boolean}|null)?.is_admin;
     } catch { if(isCurrent(owner,version))element('open-admin-panel').hidden=true; }
 }
+const pendingName=new Map<string,string>();
 function applySession(next: AuthSession | null, reloadProfile = false): void {
     if (!pageTracked) { pageTracked = true; recordEvent('page_view', 'home'); }
     const previousId = session?.user.id ?? null;
@@ -481,6 +482,7 @@ function applySession(next: AuthSession | null, reloadProfile = false): void {
     identityVersion++;
     element('open-admin-panel').hidden=true;
     if(previousId && previousId!==nextId){
+        pendingName.delete(previousId);
         try {
             const oldToken=sessionStorage.getItem('ideaforge:admin-session');sessionStorage.removeItem('ideaforge:admin-session');
             if(oldToken && client?.rpc)setTimeout(()=>{void Promise.resolve(client?.rpc?.('if_admin_logout',{p_token:oldToken})).catch(()=>undefined);},0);
@@ -551,6 +553,17 @@ async function loadWorkspace(version = identityVersion): Promise<void> {
         if (!isCurrent(owner, version)) return;
         if (profile.error) throw profile.error;
         if (reports.error) throw reports.error;
+        if(profile.data && !(profile.data as {private_box?:unknown}).private_box && !profile.data.display_name.trim()){
+            const name=pendingName.get(owner);
+            if(name){
+                const box=await vault<SealedReport>(owner,'seal',{table:'profiles',id:owner,fields:{display_name:name}});
+                if(!isCurrent(owner,version))return;
+                const written=await db().rpc?.('if_initialize_private_name',{p_box:box});
+                if(!written||written.error||!written.data)throw Error('تعذّر حفظ الاسم. أعد تحميل بياناتك.');
+                profile.data=written.data as Tables['profiles'];
+                pendingName.delete(owner);
+            }
+        }
         const restoredProfile=profile.data?await restorePrivate(owner,'profiles',profile.data):null;
         if(!isCurrent(owner,version))return;
         element("account-name").textContent = restoredProfile?.display_name.trim() || "حسابي";
@@ -688,14 +701,25 @@ document.querySelectorAll<HTMLButtonElement>(".choose-idea").forEach((chooseButt
             let selected = projects.find(project => project.source_card === index + 1 && (!card.dataset.aiGenerated || project.title === (card.querySelector("h3")?.textContent?.trim() ?? "")));
             if (!selected) {
                 const active=projects.find(p=>!p.archived);
-                if(active&&!window.confirm('يوجد مشروع جارٍ: '+active.title+'\nبدء مشروع جديد سيحذف المشروع الحالي وخطته وتقاريره نهائيًا. هل تريد الاستبدال؟'))return;
-                const result=await db().rpc?.('if_start_classified_project',{p_previous:active?.id??null,p_title:card.querySelector('h3')?.textContent?.trim()??'',p_description:card.querySelectorAll('p')[1]?.textContent?.trim()??'',p_source:index+1,p_skills:card.dataset.skills??element<HTMLInputElement>('skills').value.trim(),p_goal:card.dataset.goal??element<HTMLSelectElement>('goal').value,p_duration:Number(card.dataset.duration??element<HTMLInputElement>('time').value),p_unit:card.dataset.unit??element<HTMLSelectElement>('time-unit').value,p_specialty:card.dataset.specialty??element<HTMLSelectElement>('specialty').value,p_subspecialty:card.dataset.subspecialty??element<HTMLSelectElement>('subspecialty').value});
+                if(active&&!window.confirm('يوجد مشروع جارٍ: '+active.title+'\nبدء مشروع جديد سيحفظ المشروع الحالي وخطته وتقاريره في الأرشيف للقراءة فقط. هل تريد المتابعة؟'))return;
+                const input={p_previous:active?.id??null,p_title:card.querySelector('h3')?.textContent?.trim()??'',p_description:card.querySelectorAll('p')[1]?.textContent?.trim()??'',p_source:index+1,p_skills:card.dataset.skills??element<HTMLInputElement>('skills').value.trim(),p_goal:card.dataset.goal??element<HTMLSelectElement>('goal').value,p_duration:Number(card.dataset.duration??element<HTMLInputElement>('time').value),p_unit:card.dataset.unit??element<HTMLSelectElement>('time-unit').value,p_specialty:card.dataset.specialty??element<HTMLSelectElement>('specialty').value,p_subspecialty:card.dataset.subspecialty??element<HTMLSelectElement>('subspecialty').value};
+                const id=crypto.randomUUID();
+                const fields={title:input.p_title,description:input.p_description,skills:input.p_skills,
+                    goal:input.p_goal,duration_count:input.p_duration,duration_unit:input.p_unit,
+                    specialty:input.p_specialty,subspecialty:input.p_subspecialty,budget_sar:0,
+                    available_weeks:input.p_unit==='months'?Math.ceil(input.p_duration*4.345):input.p_duration};
+                const tasks=['حدد المشكلة والأهداف والمتطلبات.','جهّز الأدوات والمراجع وخطة العمل.','نفّذ المشروع ووثّق العمل.','اختبر النتائج وراجع التحسينات.','أكمل التوثيق وجهّز التسليم.'];
+                const values=[{table:'projects',id,fields},...tasks.map(title=>({table:'project_tasks',id:crypto.randomUUID(),fields:{title}}))];
+                const boxes=await Promise.all(values.map(async value=>({id:value.id,box:await vault<SealedReport>(owner,'seal',value)})));
+                if(!isCurrent(owner,version))return;
+                const result=await db().rpc?.('if_start_private_project',{p_previous:input.p_previous,p_source:input.p_source,p_rows:boxes});
                 if(!result)throw new Error('Project service unavailable');
                 if (!isCurrent(owner, version)) return;
                 if (result.error) throw result.error;
                 if (!result.data) throw new Error("Missing saved project");
-                selected=result.data as Project;
-                if(active){projects=projects.filter(p=>p.id!==active.id);reportRows=reportRows.filter(r=>r.project_id!==active.id);executionPlans.delete(active.id);renderReports();}
+                selected=await restorePrivate(owner,'projects',result.data as Project);
+                if(!isCurrent(owner,version))return;
+                if(active){active.archived=true;renderReports();}
                 projects.unshift(selected);
                 renderProjectPicker();
             }
@@ -902,7 +926,7 @@ authForm.addEventListener("submit", async event => {
         const credentials = { email: authEmail.value.trim(), password: authPassword.value };
         let result = mode === "signup"
             ? await client.auth.signUp({ ...credentials, options: {
-                data: { display_name: authName.value.trim() },
+                data: { display_name: "" },
                 emailRedirectTo: new URL("./", location.origin + location.pathname).href
             } })
             : await client.auth.signInWithPassword(credentials);
@@ -926,7 +950,10 @@ authForm.addEventListener("submit", async event => {
         if (result.error) throw result.error;
         authPassword.value = "";
         if (result.data?.session) {
-            applySession(result.data.session);
+            if(mode==='signup'){
+                pendingName.set(result.data.session.user.id,authName.value.trim());
+                applySession(result.data.session,true);
+            }else applySession(result.data.session);
             if (client.rpc) {
                 const access = await client.rpc('if_admin_login_with_account', {});
                 const admin = access.data as {ok?: boolean;token?: string} | null;
