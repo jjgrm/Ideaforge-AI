@@ -9,7 +9,7 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.pathname === '/api/report-vault') {
-      if(!await recoveryReady(env))return json({error:'vault_unavailable'},503);
+      if(!await recoveryReady(env)){console.error('vault_readiness_failed');return json({error:'vault_unavailable'},503);}
       if(request.method==='HEAD')return new Response(null,{status:204,headers:{'cache-control':'no-store'}});
       return reportVault(request,env);
     }
@@ -30,3 +30,4 @@ export default {
     return new Response(source.body, { status: source.status, headers });
   }
 };
+
