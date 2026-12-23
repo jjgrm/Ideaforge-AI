@@ -29,3 +29,15 @@ test('production readiness tests a fresh sample without stored fixtures',async()
  assert.equal(await recoveryReady(env),true);
  assert.equal(await recoveryReady({}),false);
 });
+
+test('per-account encryption keeps both key generations readable and fails safely without a key',async()=>{
+ const old=await protect('A','seal',content,env);
+ const rotated={...env,ACTIVE_KEY_VERSION:2,REPORT_KEY_V2:randomBytes(32).toString('hex')};
+ const next=await protect('A','seal',content,rotated);
+ assert.equal(next.kid,2);
+ assert.deepEqual(await protect('A','open',old,rotated),content);
+ assert.deepEqual(await protect('A','open',next,rotated),content);
+ await assert.rejects(protect('B','open',next,rotated));
+ await assert.rejects(protect('A','open',next,env));
+ await assert.rejects(protect('A','seal',content,{...env,ACTIVE_KEY_VERSION:2}));
+});

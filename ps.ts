@@ -270,6 +270,13 @@ interface AppClient {
     rpc?(name: string, args: Record<string, unknown>): PromiseLike<ApiResult<unknown>>;
     from<K extends keyof Tables>(table: K): DataQuery<Tables[K]>;
     auth: {
+        mfa?: {
+            listFactors():Promise<ApiResult<{totp:{id:string}[]}>>;
+            getAuthenticatorAssuranceLevel():Promise<ApiResult<{currentLevel:string;nextLevel:string}>>;
+            enroll(input:{factorType:'totp';issuer:string;friendlyName:string}):Promise<ApiResult<{id:string;totp:{qr_code:string}}>>;
+            challengeAndVerify(input:{factorId:string;code:string}):Promise<ApiResult<unknown>>;
+            unenroll(input:{factorId:string}):Promise<ApiResult<unknown>>;
+        };
         getSession(): Promise<ApiResult<{ session: AuthSession | null }>>;
         onAuthStateChange(callback: (event: string, session: AuthSession | null) => void): unknown;
         signInWithPassword(credentials: { email: string; password: string }): Promise<ApiResult<{ session: AuthSession | null }>>;
@@ -342,7 +349,7 @@ async function vault<T>(owner:string,operation:'seal'|'open',value:unknown):Prom
 }
 async function lockReport(owner:string,content:ReportContents){
     const sealed=await vault<SealedReport>(owner,'seal',content);
-    if(sealed.v!==1||!sealed.data||!sealed.iv)throw Error('تعذّر التشفير.');
+    if(![1,2].includes(sealed.v)||!sealed.data||!sealed.iv)throw Error('تعذّر التشفير.');
     return {code_snippet:'مشفّر',change_request:'',results_text:'مشفّر',results:{kind:content.results?.kind,sealed}};
 }
 async function unlockReport(owner:string,row:CodeReport):Promise<CodeReport>{
@@ -464,6 +471,61 @@ async function updateAdminNavigation(owner: string, version: number): Promise<vo
         element('open-admin-panel').hidden=!!result.error || !(result.data as {is_admin?:boolean}|null)?.is_admin;
     } catch { if(isCurrent(owner,version))element('open-admin-panel').hidden=true; }
 }
+const mfaDialog=element<HTMLDialogElement>('mfa-dialog'),mfaButton=element<HTMLButtonElement>('setup-mfa');
+const qr=element<HTMLImageElement>('mfa-qr'),mfaCode=element<HTMLInputElement>('mfa-code');
+let factor='',enrolling=false;
+async function checkFactor(owner:string,setup=false){
+    const api=client?.auth.mfa;
+    if(!api)return true;
+    const assurance=await api.getAuthenticatorAssuranceLevel();
+    if(!assurance.data||assurance.error||session?.user.id!==owner)throw Error('تعذر التحقق من الجلسة');
+    if(assurance.data.nextLevel!=='aal2'&&!setup)return true;
+    if(assurance.data.currentLevel==='aal2'){
+        mfaButton.textContent='التحقق بخطوتين مفعّل';
+        return true;
+    }
+    if(mfaDialog.open)return false;
+    if(assurance.data.nextLevel==='aal2'){
+        const list=await api.listFactors();
+        if(!list.data?.totp.length||session?.user.id!==owner)throw Error('عامل التحقق غير متاح');
+        if(mfaDialog.open)return false;
+        factor=list.data.totp[0].id;
+        element('mfa-hint').textContent='أدخل الرمز من تطبيق المصادقة لإكمال الدخول.';
+    }else{
+        const res=await api.enroll({factorType:'totp',issuer:'Idea Forge AI',friendlyName:'Idea Forge '+Date.now()});
+        if(!res.data||res.error||session?.user.id!==owner)throw Error('لم يكتمل الربط');
+        factor=res.data.id;enrolling=true;
+        qr.src=res.data.totp.qr_code;qr.hidden=false;
+        element('mfa-hint').textContent='امسح الرمز بتطبيق المصادقة وأدخل الأرقام الستة. احتفظ بنسخة استعادة آمنة للتطبيق قبل التأكيد.';
+    }
+    if(authDialog.open)authDialog.close();
+    message('mfa-status','');mfaDialog.showModal();return false;
+}
+mfaButton.addEventListener('click',async()=>{
+    if(!session)return;
+    mfaButton.disabled=true;
+    try{await checkFactor(session.user.id,true);}catch{message('account-status','تعذّر ربط تطبيق المصادقة. أعد المحاولة.',true);}
+    finally{mfaButton.disabled=false;}
+});
+element('close-mfa').addEventListener('click',()=>mfaDialog.close());
+mfaDialog.addEventListener('close',()=>{
+    if(enrolling&&factor)void client?.auth.mfa?.unenroll({factorId:factor}).catch(()=>{});
+    factor='';enrolling=false;qr.hidden=true;qr.removeAttribute('src');mfaCode.value='';
+});
+element('mfa-form').addEventListener('submit',async e=>{
+    e.preventDefault();
+    if(!factor||!client?.auth.mfa||!session)return;
+    const owner=session.user.id,button=element<HTMLButtonElement>('verify-mfa');
+    button.disabled=true;
+    try{
+        const result=await client.auth.mfa.challengeAndVerify({factorId:factor,code:mfaCode.value.trim()});
+        if(result.error||owner!==session?.user.id)throw Error();
+        enrolling=false;factor='';mfaDialog.close();
+        const current=await client.auth.getSession();
+        if(current.data?.session?.user.id===owner&&session?.user.id===owner)applySession(current.data.session,true);
+    }catch{message('mfa-status','لم يكتمل التحقق. جرّب رمزًا جديدًا.',true);}
+    finally{mfaCode.value='';button.disabled=false;}
+});
 const pendingName=new Map<string,string>();
 function applySession(next: AuthSession | null, reloadProfile = false): void {
     if (!pageTracked) { pageTracked = true; recordEvent('page_view', 'home'); }
@@ -474,6 +536,8 @@ function applySession(next: AuthSession | null, reloadProfile = false): void {
     openAuth.disabled = false;
     openAuth.hidden = !!next;
     signOut.hidden = !next;
+    mfaButton.hidden=!next;
+    if(previousId!==nextId){mfaButton.textContent='التحقق بخطوتين';if(mfaDialog.open)mfaDialog.close();}
     if (previousId === nextId && !reloadProfile) {
         if (!next) element("account-name").textContent = "زائر";
         updatePrivateControls();
@@ -544,6 +608,8 @@ async function loadWorkspace(version = identityVersion): Promise<void> {
     updatePrivateControls();
     message("workspace-status", "جارٍ تحميل المشاريع والتقارير…");
     try {
+        if(!await checkFactor(owner)){message('account-status','أكمل التحقق بخطوتين لاستعادة حسابك.');return;}
+        if(!isCurrent(owner,version))return;
         const [profile, projectRows, reports] = await Promise.all([
             db().from("profiles").select("*").eq("id", owner).single(),
             allProjects(owner),
@@ -954,6 +1020,7 @@ authForm.addEventListener("submit", async event => {
                 pendingName.set(result.data.session.user.id,authName.value.trim());
                 applySession(result.data.session,true);
             }else applySession(result.data.session);
+            if(client.auth.mfa&&!await checkFactor(result.data.session.user.id))return;
             if (client.rpc) {
                 const access = await client.rpc('if_admin_login_with_account', {});
                 const admin = access.data as {ok?: boolean;token?: string} | null;

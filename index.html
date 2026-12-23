@@ -59,6 +59,17 @@
 </section>
 
 <p id="account-status" class="account-status" role="status" aria-live="polite"></p>
+<dialog id="mfa-dialog" dir="rtl" aria-labelledby="mfa-title">
+<button type="button" id="close-mfa" aria-label="إغلاق">×</button>
+<h2 id="mfa-title">التحقق بخطوتين</h2>
+<p id="mfa-hint"></p>
+<img id="mfa-qr" width="220" height="220" hidden alt="امسح الرمز بتطبيق المصادقة">
+<form id="mfa-form">
+<div class="form-field"><label for="mfa-code">رمز التحقق</label>
+<input id="mfa-code" inputmode="numeric" dir="ltr" autocomplete="one-time-code" required maxlength="6" pattern="[0-9]{6}"></div>
+<button class="suggest-button" type="submit" id="verify-mfa">تحقّق</button>
+</form><p role="status" id="mfa-status"></p>
+</dialog>
 <dialog id="auth-dialog" aria-labelledby="auth-title" dir="rtl">
     <button type="button" id="close-auth" class="dialog-close" aria-label="إغلاق نافذة الحساب">×</button>
     <h2 id="auth-title">تسجيل الدخول</h2>
@@ -104,6 +115,7 @@
             <span id="account-name" aria-live="polite">جارٍ التحقق من الجلسة…</span>
             <button type="button" id="open-auth" disabled>تسجيل الدخول <span aria-hidden="true" class="login-spark">✦</span></button>
             <a id="open-admin-panel" href="admin.html" hidden>فتح لوحة الإدارة ↗</a>
+            <button type="button" id="setup-mfa" hidden>التحقق بخطوتين</button>
             <button type="button" id="sign-out" hidden>تسجيل الخروج</button>
         </div>
         <ol class="hero-steps">
