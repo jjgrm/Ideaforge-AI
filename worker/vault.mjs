@@ -7,17 +7,32 @@ function encode(bytes) {
 }
 const decode = text => Uint8Array.from(atob(text), c=>c.charCodeAt(0));
 export async function protect(owner, operation, value, env) {
+  if(operation==='batch'){
+    if(!Array.isArray(value)||value.length<1||value.length>8||
+       value.some(item=>!['seal','open'].includes(item?.operation)||item.value==null))throw Error('bad batch');
+    const keys=new Map(), results=[];
+    for(const item of value) results.push(await transform(owner,item.operation,item.value,env,keys));
+    return results;
+  }
+  return transform(owner,operation,value,env,new Map());
+}
+async function transform(owner,operation,value,env,keys){
   const version=operation==='seal'?2:value.v;
   const kid=version===1?1:operation==='seal'?Number(env.ACTIVE_KEY_VERSION??1):value.kid;
   if(![1,2].includes(version)||!owner||!Number.isSafeInteger(kid)||kid<1||kid>999)throw Error('invalid context');
+  const keyId=version+':'+kid;
+  let key=keys.get(keyId);
+  if(!key){
   const secret=env['REPORT_KEY_V'+kid];
   if(typeof secret!=='string'||!/^[0-9a-f]{64}$/i.test(secret))throw Error('key unavailable');
   const raw=Uint8Array.from(secret.match(/../g),s=>parseInt(s,16));
-  const key=version===1?await crypto.subtle.importKey('raw',raw,'AES-GCM',false,['decrypt']):
+  key=version===1?await crypto.subtle.importKey('raw',raw,'AES-GCM',false,['decrypt']):
     await crypto.subtle.deriveKey({name:'HKDF',hash:'SHA-256',salt:utf8.encode('forgeidea/workspace/v2/'+kid),info:utf8.encode(owner)},
       await crypto.subtle.importKey('raw',raw,'HKDF',false,['deriveKey']),
       {name:'AES-GCM',length:256},false,['encrypt','decrypt']);
   raw.fill(0);
+  keys.set(keyId,key);
+  }
   const iv=operation==='seal'?crypto.getRandomValues(new Uint8Array(12)):decode(value.iv);
   if(iv.length!==12) throw Error('bad nonce');
   const params={name:'AES-GCM',iv,additionalData:utf8.encode(JSON.stringify(['forgeidea','code_reports',version,owner])),tagLength:128};
@@ -61,7 +76,7 @@ export async function reportVault(req,env,fetcher=fetch){
       raw+=decoder.decode(value,{stream:true});
     }
     const body=JSON.parse(raw+decoder.decode());
-    if(body.owner!==id||!['seal','open'].includes(body.operation))return json({error:'context'},403);
+    if(body.owner!==id||!['seal','open','batch'].includes(body.operation))return json({error:'context'},403);
     return json({value:await protect(id,body.operation,body.value,env)});
   }catch(e){console.error('vault_operation_failed');return json({error:e.message==='size'?'size':'vault_unavailable'},e.message==='size'?413:503);}
 }

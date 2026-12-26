@@ -172,3 +172,12 @@ test('Worker config has durable SQLite limits and public values but no API secre
   assert.equal(config.vars.OPENAI_API_KEY, undefined);
   assert.equal(config.vars.OPENAI_MODEL, 'gpt-6-luna');
 });
+
+test('explicit guests have no account reads and a separate request limit',async()=>{
+ const a=setup({kind:'ideas'});
+ const send=()=>handleAI(req('ideas',{specialty:'programming',subspecialty:'061301',skills:'JS'},{authorization:'','x-ideaforge-guest':'1'}),a.env,a.fetcher);
+ for(let i=0;i<3;i++)assert.equal((await send()).status,200);
+ assert.equal((await send()).status,429);
+ assert.equal(a.calls.length,3);
+ assert.ok(a.calls.every(call=>!call.url.includes('auth.example')));
+});

@@ -252,7 +252,9 @@ interface Project {
 interface ExecutionPlan { phases: { title:string; steps:string[]; deliverable?:string; test?:string }[]; tools?:{name:string;setup:string;url?:string}[]; languages?:string[]; files?:string[]; launchChecklist?:string[]; nextLearning?:string[]; }
 const executionPlans=new Map<string,ExecutionPlan>();
 interface Task { id: string; project_id: string; title: string; position: number; is_completed: boolean; }
+const reportColumns='id,project_id,title,created_at,kind:results->>kind,workflow:results->>workflow_state';
 interface CodeReport {
+    kind?:string;workflow?:string;
     id: string; project_id: string | null; title: string; code_snippet: string;
     change_request: string; results_text: string; created_at: string; results?: {kind?:string;workflow_state?:string;data?:{correctedCode?:string}};
 }
@@ -337,17 +339,66 @@ let activeProjectId: string | null = null;
 let taskRows: Task[] = [];
 interface SealedReport {v:number;iv:string;data:string}
 type ReportContents=Pick<CodeReport,'code_snippet'|'change_request'|'results_text'|'results'>;
-async function vault<T>(owner:string,operation:'seal'|'open',value:unknown):Promise<T>{
+type VaultItem={operation:'seal'|'open';value:unknown};
+type VaultJob={item:VaultItem;resolve:(value:unknown)=>void;reject:(reason:unknown)=>void};
+function boundedQueue(limit:number,maxWaiting:number){
+    let active=0;
+    const waiting:Array<()=>void>=[];
+    return async function run<T>(task:()=>Promise<T>):Promise<T>{
+        const version=identityVersion;
+        if(active>=limit){
+            if(waiting.length>=maxWaiting)throw Error('طلبات كثيرة. حاول بعد قليل.');
+            await new Promise<void>(resolve=>waiting.push(resolve));
+        }else active++;
+        try{
+            if(version!==identityVersion)throw Error('تغيّر الحساب.');
+            return await task();
+        }finally{
+            const next=waiting.shift();
+            if(next)next();else active--;
+        }
+    };
+}
+const runVault=boundedQueue(2,32);
+const runAssistant=boundedQueue(2,6);
+let pendingBatch:{owner:string;version:number;jobs:VaultJob[];size:number}|undefined;
+function vault<T>(owner:string,operation:'seal'|'open',value:unknown):Promise<T>{
     const version=identityVersion;
+    const item={operation,value};
+    const size=JSON.stringify(item).length*3+1;
+    if(!pendingBatch||pendingBatch.owner!==owner||pendingBatch.version!==version||
+       pendingBatch.size+size>3000000||pendingBatch.jobs.length>=8){
+        const batch={owner,version,jobs:[] as VaultJob[],size:0};
+        pendingBatch=batch;
+        void Promise.resolve().then(async()=>{
+            if(pendingBatch===batch)pendingBatch=undefined;
+            const jobs=batch.jobs;
+            try{
+                if(!isCurrent(owner,version))throw Error('تغيّر الحساب.');
+                const items=jobs.map(j=>j.item);
+                const payload=items.length===1?items[0]:{operation:'batch',value:items};
+                const result=await runVault(()=>sendVault(owner,version,payload));
+                const output=items.length===1?[result]:result;
+                if(!Array.isArray(output)||output.length!==items.length)throw Error('استجابة غير مكتملة.');
+                jobs.forEach((job,i)=>job.resolve(output[i]));
+            }catch(error){jobs.forEach(job=>job.reject(error));}
+        });
+    }
+    const batch=pendingBatch;
+    batch.size+=size;
+    return new Promise<T>((resolve,reject)=>batch.jobs.push({item,resolve:v=>resolve(v as T),reject}));
+}
+async function sendVault(owner:string,version:number,{operation,value}:{operation:string;value:unknown}):Promise<unknown>{
     const active=(await db().auth.getSession()).data?.session;
     if(!active?.access_token||active.user.id!==owner||!isCurrent(owner,version))throw Error('تغيّر الحساب.');
-    const response=await fetch('/api/report-vault',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+active.access_token},body:JSON.stringify({owner,operation,value})});
+    const response=await fetch('/api/report-vault',{method:'POST',signal:AbortSignal.timeout(30000),headers:{'content-type':'application/json',authorization:'Bearer '+active.access_token},body:JSON.stringify({owner,operation,value})});
     if(!response.ok)throw Error(response.status===413?'التقرير أكبر من حد الحفظ المشفر.':'تعذّر الوصول إلى خدمة التشفير. حاول مجددًا.');
     const result=await response.json();
     if(!result.value||!isCurrent(owner,version))throw Error('تعذّرت استعادة التقرير.');
-    return result.value as T;
+    return result.value;
 }
 async function lockReport(owner:string,content:ReportContents){
+    if(owner==='guest')return {...content,results:{...content.results,sealed:undefined}};
     const sealed=await vault<SealedReport>(owner,'seal',content);
     if(![1,2].includes(sealed.v)||!sealed.data||!sealed.iv)throw Error('تعذّر التشفير.');
     return {code_snippet:'مشفّر',change_request:'',results_text:'مشفّر',results:{kind:content.results?.kind,sealed}};
@@ -360,12 +411,21 @@ async function unlockReport(owner:string,row:CodeReport):Promise<CodeReport>{
     return {...row,title:(content as Partial<CodeReport>).title??row.title,code_snippet:content.code_snippet,change_request:content.change_request,results_text:content.results_text,
         results:{...content.results,...(meta?.workflow_state?{workflow_state:meta.workflow_state}:{})}};
 }
+async function readReport(owner:string,id:string){
+    const result=await db().from('code_reports').select('*').eq('owner_id',owner).eq('id',id).single();
+    if(result.error||!result.data||result.data.id!==id||session?.user.id!==owner)throw Error('تعذّر تحميل التقرير.');
+    return unlockReport(owner,result.data);
+}
 async function unlockPage(owner:string,rows:CodeReport[]){
-    const result:CodeReport[]=[];
-    for(let i=0;i<rows.length;i+=4)result.push(...await Promise.all(rows.slice(i,i+4).map(row=>unlockReport(owner,row))));
-    return result;
+    return Promise.all(rows.map(row=>{
+        if(typeof row.results_text==='string')return unlockReport(owner,row);
+        if(row.workflow==='active')return readReport(owner,row.id);
+        return {...row,results:{kind:row.kind,workflow_state:row.workflow}};
+    }));
 }
 let reportRows: CodeReport[] = [];
+let reportOffset=0;
+const reportPageSize=6;
 let authMode: "login" | "signup" = "login";
 let authBusy = false;
 let creatingProject = false;
@@ -383,7 +443,7 @@ function errorText(error: unknown): string {
     const value = error as Partial<ApiError>;
     const code = value?.code ?? "";
     const text = value?.message ?? "";
-    if(text.includes('active_project_exists')||text.includes('projects_one_active_per_owner'))return 'أكمل مشروعك الحالي أو أكّد استبداله قبل بدء مشروع جديد.';
+    if(text.includes('active_project_exists')||text.includes('projects_one_active_per_owner'))return 'تعدد المشاريع يحتاج تحديث قاعدة البيانات. مشروعك الحالي محفوظ.';
     if(text.includes('project_steps_incomplete'))return 'أكمل جميع الخطوات قبل الضغط على تم الانتهاء.';
     if(text.includes('completed_project_read_only'))return 'هذا مشروع محفوظ؛ خطواته للعرض فقط.';
     if (code === "invalid_credentials") return "البريد أو كلمة المرور غير صحيحة.";
@@ -396,7 +456,102 @@ function errorText(error: unknown): string {
     if (value?.status === 401 || code === "refresh_token_not_found") return "انتهت الجلسة. سجّل الدخول مجددًا.";
     return "تعذر إكمال العملية. حاول مرة أخرى؛ لم نعتبر البيانات محفوظة.";
 }
+const guestStore=(() => {
+    type Row = Record<string, any>;
+    interface Snapshot { version: 1; id: string; projects: Row[]; tasks: Row[]; reports: Row[]; draft: Record<string,string>; ideas?: unknown; importOwner?:string; }
+    const key = 'forgeidea:guest-workspace:v1';
+    const fresh = (): Snapshot => ({version:1,id:crypto.randomUUID(),projects:[],tasks:[],reports:[],draft:{}});
+    let state = fresh(), durable = true;
+    try {
+        const saved = JSON.parse(localStorage.getItem(key) || 'null');
+        if (saved?.version === 1 && Array.isArray(saved.projects) && Array.isArray(saved.tasks) && Array.isArray(saved.reports)) state = saved;
+    } catch { durable = false; }
+    const copy = <T>(value:T):T => JSON.parse(JSON.stringify(value));
+    function commit(next:Snapshot):void {
+        if(durable){
+            let stored:string|null=null;
+            try{stored=localStorage.getItem(key);}catch{durable=false;}
+            if(stored&&JSON.stringify(JSON.parse(stored))!==JSON.stringify(state))
+                throw Error('تغيّر عمل الضيف في تبويب آخر. أعد تحميل الصفحة أولًا.');
+        }
+        state = next;
+        try { localStorage.setItem(key, JSON.stringify(state)); durable = true; }
+        catch { durable = false; }
+        guestStatus();
+    }
+    const field = (row:Row,key:string):unknown => key === 'results->>kind' ? row.results?.kind : row[key];
+    class Query {
+        private filters: [string,unknown][] = []; private sort: [string,boolean][] = [];
+        private start = 0; private end = Infinity; private mutation: 'insert'|'update'|null = null; private values:Row = {};
+        constructor(private table:string) {}
+        select(_columns?:string):this { return this; }
+        insert(values:Row):this {this.mutation='insert';this.values=values;return this;}
+        update(values:Row):this {this.mutation='update';this.values=values;return this;}
+        eq(column:string,value:unknown):this {this.filters.push([column,value]);return this;}
+        order(column:string,options?:{ascending:boolean}):this {this.sort.push([column,options?.ascending??true]);return this;}
+        range(start:number,end:number):this {this.start=start;this.end=end;return this;}
+        private run():{data:Row[];error:null} {
+            if(this.table==='profiles')return {data:[{id:'guest',display_name:'ضيف'}],error:null};
+            const next=this.mutation?copy(state):state, tableKey=({projects:'projects',project_tasks:'tasks',code_reports:'reports'} as const)[this.table as 'projects'];
+            if(!tableKey)throw Error('Unsupported guest table');
+            let rows=next[tableKey] as Row[];
+            if(this.mutation==='insert'){
+                const row={id:crypto.randomUUID(),title:'تقرير التطوير',owner_id:'guest',created_at:new Date().toISOString(),...this.values};
+                rows.unshift(row); commit(next); return {data:[copy(row)],error:null};
+            }
+            rows=rows.filter(row=>this.filters.every(([k,v])=>field(row,k)===v));
+            if(this.mutation==='update'){rows.forEach(row=>Object.assign(row,this.values));commit(next);}
+            for(const [k,asc] of [...this.sort].reverse())rows.sort((a,b)=>String(field(a,k)).localeCompare(String(field(b,k)))*(asc?1:-1));
+            return {data:copy(rows.slice(this.start,this.end+1)),error:null};
+        }
+        async single():Promise<{data:Row|null;error:null}> {const r=this.run();return {data:r.data[0]??null,error:null};}
+        then(resolve:(value:{data:Row[];error:null})=>unknown,reject?:(error:unknown)=>unknown):Promise<unknown>{return Promise.resolve().then(()=>this.run()).then(resolve,reject);}
+    }
+    async function rpc(name:string,p:Row):Promise<{data:unknown;error:null}> {
+        const next=copy(state); let data:unknown;
+        if(name==='if_start_classified_project'){
+            if(next.projects.length>=3)throw Error('وصلت إلى حد الضيف. سجّل الدخول لإنشاء المزيد.');
+            const project={id:crypto.randomUUID(),owner_id:'guest',title:p.p_title,description:p.p_description,skills:p.p_skills,goal:p.p_goal,duration_count:p.p_duration,duration_unit:p.p_unit,specialty:p.p_specialty,subspecialty:p.p_subspecialty,source_card:p.p_source,archived:false,created_at:new Date().toISOString()};
+            next.projects.unshift(project);
+            ['حدد المشكلة والأهداف والمتطلبات.','جهّز الأدوات والمراجع وخطة العمل.','نفّذ المشروع ووثّق العمل.','اختبر النتائج وراجع التحسينات.','أكمل التوثيق وجهّز التسليم.'].forEach((title,i)=>next.tasks.push({id:crypto.randomUUID(),owner_id:'guest',project_id:project.id,title,position:i+1,is_completed:false}));data=project;
+        }else if(name==='if_complete_project'){
+            const project=next.projects.find(r=>r.id===p.p_project);if(!project||next.tasks.filter(r=>r.project_id===project.id&&r.is_completed).length!==5)throw Error('project_steps_incomplete');project.archived=true;data=project;
+        }else if(name==='if_save_development'){
+            const existing=next.reports.find(r=>r.guest_key===p.p_key);if(existing)return {data:existing,error:null};
+            const report={id:crypto.randomUUID(),owner_id:'guest',project_id:p.p_project,title:'تقرير التطوير',code_snippet:p.p_code,change_request:p.p_request,results_text:p.p_rendered,results:{kind:'gemini_review',workflow_state:'active',data:p.p_output},guest_key:p.p_key,created_at:new Date().toISOString()};next.reports.unshift(report);data=report;
+        }else if(name==='if_finish_development'){
+            const report=next.reports.find(r=>r.id===p.p_report);if(!report)throw Error('Missing report');report.results.workflow_state='completed';data=report;
+        }else throw Error('Unsupported guest operation');
+        commit(next);return {data:copy(data),error:null};
+    }
+    return {client:{from:(table:string)=>new Query(table),rpc} as unknown as AppClient,
+        count:()=>state.projects.length, hasWork:()=>!!(state.projects.length||state.reports.length), durable:()=>durable};
+})();
+
+const guestUser:AuthSession={user:{id:'guest',user_metadata:{display_name:'ضيف'}}};
+const guestButton=element<HTMLButtonElement>('start-guest');
+function guestStatus(){
+    const note=element('storage-note');
+    note.hidden=session?.user.id!=='guest';
+    note.textContent='مشاريع الضيف '+guestStore.count()+' من 3. '+(guestStore.durable()?'الحفظ محلي في هذا المتصفح فقط وقد يُفقد بمسح بياناته.':'التخزين غير متاح. عملك في هذا التبويب فقط.')+' مشاريع الحساب تُحفظ مشفّرة وتبقى منفصلة عن مشاريع الضيف.';
+}
+function beginGuest(){
+    if(session||!authReady)return;
+    session=guestUser;
+    identityVersion++;
+    guestButton.hidden=true;
+    element('open-admin-panel').hidden=true;
+    element('reload-workspace').hidden=false;
+    message('account-status','');
+    element('account-name').textContent='ضيف';
+    guestStatus();
+    workspaceReady=true;
+    updatePrivateControls();
+    if(guestStore.hasWork())void loadWorkspace();
+}
+guestButton.addEventListener('click',()=>{beginGuest();element('idea-form').scrollIntoView?.();});
 function db(): AppClient {
+    if(session?.user.id==='guest')return guestStore.client;
     if (!client) throw new Error("Network client unavailable");
     return client;
 }
@@ -407,6 +562,7 @@ function showAuth(): void {
     authEmail.focus();
 }
 function requireAccount(): string | null {
+    beginGuest();
     if (session) return session.user.id;
     message("account-status", "سجّل الدخول أولًا لحفظ بياناتك واستعادتها.");
     showAuth();
@@ -441,6 +597,7 @@ function clearWorkspace(): void {
     activeProjectId = null;
     projectVersion++;
     projectPicker.replaceChildren();
+    element('project-history-list').replaceChildren();
     element("saved-projects-field").hidden = true;
     element("workspace-project").hidden = true;
     element("workspace-title").textContent = "";
@@ -453,6 +610,7 @@ function clearWorkspace(): void {
     element("workspace-no-reports").hidden = false;
     element("workspace-no-reports").textContent = "سجّل الدخول لاستعادة تقاريرك المحفوظة.";
     moreReports.hidden = true;
+    moreProjects.hidden = true;
     message("workspace-status", "");
 }
 function storageKey(owner: string): string { return "ideaforge:active-project:" + owner; }
@@ -464,7 +622,7 @@ function preferredProject(owner: string): string | null {
     try { return localStorage.getItem(storageKey(owner)); } catch { return null; }
 }
 async function updateAdminNavigation(owner: string, version: number): Promise<void> {
-    if (!client?.rpc || !isCurrent(owner,version)) return;
+    if (owner==='guest'||!client?.rpc || !isCurrent(owner,version)) return;
     try {
         const result=await client.rpc('if_admin_account_access',{});
         if (!isCurrent(owner,version)) return;
@@ -534,12 +692,18 @@ function applySession(next: AuthSession | null, reloadProfile = false): void {
     session = next;
     authReady = true;
     openAuth.disabled = false;
+    guestButton.hidden=!!next;
+    guestStatus();
     openAuth.hidden = !!next;
     signOut.hidden = !next;
     mfaButton.hidden=!next;
     if(previousId!==nextId){mfaButton.textContent='التحقق بخطوتين';if(mfaDialog.open)mfaDialog.close();}
     if (previousId === nextId && !reloadProfile) {
-        if (!next) element("account-name").textContent = "زائر";
+        if (!next) {
+            element("account-name").textContent = "زائر";
+            if(guestStore.hasWork())beginGuest();
+            else message('account-status','تقدر تكمل كضيف. لحفظ معلوماتك ومشاريعك كاملة والرجوع لها لاحقًا، سجّل دخولك');
+        }
         updatePrivateControls();
         return;
     }
@@ -587,19 +751,39 @@ async function restorePrivate<T extends {id:string}>(owner:string,table:string,r
     if(saved.table!==table||saved.id!==row.id)throw Error('تعذّر التحقق من السجل.');
     const allowed=table==='profiles'?['display_name']:table==='project_tasks'?['title']:['title','description','skills','specialty','subspecialty','goal','budget_sar','duration_count','duration_unit','available_weeks'];
     const fields=Object.fromEntries(Object.entries(saved.fields).filter(([k])=>allowed.includes(k)));
-    return {...row,...fields};
+    const restored={...row,...fields};
+    delete (restored as {private_box?:unknown}).private_box;
+    return restored;
 }
-async function allProjects(owner: string): Promise<Project[]> {
-    const rows: Project[] = [];
-    for (let offset = 0; ; offset += 100) {
-        const result = await db().from("projects").select("*").eq("owner_id", owner)
-            .order("created_at", { ascending: false }).order("id", { ascending: false }).range(offset, offset + 99);
-        if (result.error) throw result.error;
-        const page = result.data ?? [];
-        for(let i=0;i<page.length;i+=4)rows.push(...await Promise.all(page.slice(i,i+4).map(row=>restorePrivate(owner,'projects',row))));
-        if (page.length < 100) return rows;
-    }
+const moreProjects=element<HTMLButtonElement>('more-projects');
+const projectPageSize=8;
+let projectOffset=0;
+async function projectPage(owner:string,offset:number){
+    const version=identityVersion;
+    const result=await db().from('projects').select('*').eq('owner_id',owner)
+        .order('archived',{ascending:true}).order('created_at',{ascending:false}).order('id',{ascending:false})
+        .range(offset,offset+projectPageSize);
+    if(result.error)throw result.error;
+    if(!isCurrent(owner,version))throw Error('تغيّر الحساب.');
+    const page=result.data??[];
+    const rows=await Promise.all(page.slice(0,projectPageSize).map(row=>restorePrivate(owner,'projects',row)));
+    return {rows,more:page.length>projectPageSize};
 }
+moreProjects.addEventListener('click',async()=>{
+    const owner=session?.user.id,version=identityVersion;
+    if(!owner||!workspaceReady||moreProjects.disabled)return;
+    moreProjects.disabled=true;
+    try{
+        const page=await projectPage(owner,projectOffset);
+        if(!isCurrent(owner,version))return;
+        projectOffset+=page.rows.length;
+        const known=new Set(projects.map(p=>p.id));
+        projects.push(...page.rows.filter(row=>!known.has(row.id)));
+        moreProjects.hidden=!page.more;
+        renderProjectPicker();
+    }catch(error){if(isCurrent(owner,version))message('workspace-status',errorText(error),true);}
+    finally{if(isCurrent(owner,version))moreProjects.disabled=false;}
+});
 async function loadWorkspace(version = identityVersion): Promise<void> {
     const owner = session?.user.id;
     if (!owner || !isCurrent(owner, version) || loadingWorkspace) return;
@@ -608,13 +792,13 @@ async function loadWorkspace(version = identityVersion): Promise<void> {
     updatePrivateControls();
     message("workspace-status", "جارٍ تحميل المشاريع والتقارير…");
     try {
-        if(!await checkFactor(owner)){message('account-status','أكمل التحقق بخطوتين لاستعادة حسابك.');return;}
+        if(owner!=="guest"&&!await checkFactor(owner)){message('account-status','أكمل التحقق بخطوتين لاستعادة حسابك.');return;}
         if(!isCurrent(owner,version))return;
         const [profile, projectRows, reports] = await Promise.all([
             db().from("profiles").select("*").eq("id", owner).single(),
-            allProjects(owner),
-            db().from("code_reports").select("*").eq("owner_id", owner)
-                .order("created_at", { ascending: false }).order("id", { ascending: false }).range(0, 19)
+            projectPage(owner,0),
+            db().from("code_reports").select(reportColumns).eq("owner_id", owner)
+                .order("created_at", { ascending: false }).order("id", { ascending: false }).range(0, reportPageSize-1)
         ]);
         if (!isCurrent(owner, version)) return;
         if (profile.error) throw profile.error;
@@ -632,23 +816,40 @@ async function loadWorkspace(version = identityVersion): Promise<void> {
                 pendingName.delete(owner);
             }
         }
-        const restoredProfile=profile.data?await restorePrivate(owner,'profiles',profile.data):null;
+        const [restoredProfile,decrypted]=await Promise.all([
+            profile.data?restorePrivate(owner,'profiles',profile.data):null,
+            unlockPage(owner,reports.data??[])
+        ]);
         if(!isCurrent(owner,version))return;
         element("account-name").textContent = restoredProfile?.display_name.trim() || "حسابي";
-        projects = projectRows;
-        const decrypted=await unlockPage(owner,reports.data??[]);
+        projects = projectRows.rows;
+        projectOffset=projects.length;
+        moreProjects.hidden=!projectRows.more;
+        moreProjects.disabled=false;
+
         if(!isCurrent(owner,version))return;
         reportRows=decrypted;
-        hasMoreReports = reportRows.length === 20;
+        reportOffset=reportRows.length;
+        hasMoreReports = reportOffset === reportPageSize;
         renderProjectPicker();
         renderReports();
         const preferred = preferredProject(owner);
+        if(preferred&&projectRows.more&&!projects.some(p=>p.id===preferred)){
+            const match=await db().from('projects').select('*').eq('owner_id',owner).eq('id',preferred).single();
+            if(!isCurrent(owner,version))return;
+            if(match.data&&!match.data.archived){
+                const extra=await restorePrivate(owner,'projects',match.data);
+                if(!isCurrent(owner,version))return;
+                projects.push(extra);
+                renderProjectPicker();
+            }
+        }
         const selected = projects.find(project => project.id === preferred&&!project.archived) ?? projects.find(project=>!project.archived);
         if (selected) await selectProject(selected.id, version);
         if (!isCurrent(owner, version)) return;
         workspaceReady = true;
         message("account-status", "");
-        message("workspace-status", projects.length ? "" : "اختر فكرة لحفظ أول مشروع في حسابك.");
+        message("workspace-status", projects.length ? "" : "اختر فكرة لحفظ أول مشروع.");
     } catch (error) {
         if (isCurrent(owner, version)) {
             message("workspace-status", errorText(error), true);
@@ -666,9 +867,10 @@ function renderProjectPicker(): void {
         option.textContent = project.title+(project.archived?' — محفوظ':' — جارٍ التنفيذ');
         projectPicker.append(option);
     }
-    element("saved-projects-field").hidden = true;
+    element("saved-projects-field").hidden = projects.length<2;
+    if(activeProjectId)projectPicker.value=activeProjectId;
     const history=element('project-history-list');history.replaceChildren();
-    for(const project of projects.filter(p=>p.archived)){const button=document.createElement('button');button.type='button';button.textContent=project.title;button.addEventListener('click',()=>{void selectProject(project.id).catch(e=>message('workspace-status',errorText(e),true));});history.append(button);}
+    for(const project of projects){const button=document.createElement('button');button.type='button';button.textContent=project.title+(project.archived?' — محفوظ':' — جارٍ التنفيذ');button.addEventListener('click',()=>{void selectProject(project.id).catch(e=>message('workspace-status',errorText(e),true));});history.append(button);}
     if(!history.children.length){const note=document.createElement('p');note.textContent='لا توجد مشاريع محفوظة بعد.';history.append(note);}
 }
 function renderProgress(): void {
@@ -680,7 +882,7 @@ function renderProgress(): void {
 }
 function currentExecutionPlan():ExecutionPlan|null{
  if(!activeProjectId)return null;const temporary=executionPlans.get(activeProjectId);if(temporary)return temporary;
- const saved=reportRows.find(r=>r.project_id===activeProjectId&&(r as CodeReport&{results?:{kind?:string}}).results?.kind==='gemini_plan') as (CodeReport&{results?:{data?:ExecutionPlan}})|undefined;
+ const saved=reportRows.find(r=>r.results?.data&&r.project_id===activeProjectId&&(r as CodeReport&{results?:{kind?:string}}).results?.kind==='gemini_plan') as (CodeReport&{results?:{data?:ExecutionPlan}})|undefined;
  return saved?.results?.data?.phases?.length===5?saved.results.data:null;
 }
 function renderTasks(): void {
@@ -705,6 +907,7 @@ async function selectProject(id: string, version = identityVersion): Promise<voi
     const selectionVersion = ++projectVersion;
     activeProjectId = id;
     (window as unknown as {IdeaForgeProjectChanged?:()=>void}).IdeaForgeProjectChanged?.();
+    element("saved-projects-field").hidden = projects.length<2;
     projectPicker.value = id;
     element("workspace-title").textContent = project.title;
     element("workspace-description").textContent = project.description;
@@ -768,9 +971,18 @@ document.querySelectorAll<HTMLButtonElement>(".choose-idea").forEach((chooseButt
         try {
             let selected = projects.find(project => project.source_card === index + 1 && (!card.dataset.aiGenerated || project.title === (card.querySelector("h3")?.textContent?.trim() ?? "")));
             if (!selected) {
-                const active=projects.find(p=>!p.archived);
-                if(active&&!window.confirm('يوجد مشروع جارٍ: '+active.title+'\nبدء مشروع جديد سيحفظ المشروع الحالي وخطته وتقاريره في الأرشيف للقراءة فقط. هل تريد المتابعة؟'))return;
-                const input={p_previous:active?.id??null,p_title:card.querySelector('h3')?.textContent?.trim()??'',p_description:card.querySelectorAll('p')[1]?.textContent?.trim()??'',p_source:index+1,p_skills:card.dataset.skills??element<HTMLInputElement>('skills').value.trim(),p_goal:card.dataset.goal??element<HTMLSelectElement>('goal').value,p_duration:Number(card.dataset.duration??element<HTMLInputElement>('time').value),p_unit:card.dataset.unit??element<HTMLSelectElement>('time-unit').value,p_specialty:card.dataset.specialty??element<HTMLSelectElement>('specialty').value,p_subspecialty:card.dataset.subspecialty??element<HTMLSelectElement>('subspecialty').value};
+                if(owner==='guest'&&guestStore.count()>=3){
+                    message('account-status','أنشأت 3 مشاريع كضيف. سجّل الدخول لإنشاء مشاريع بلا حد.',true);
+                    openAuth.focus();
+                    return;
+                }
+                const input={p_title:card.querySelector('h3')?.textContent?.trim()??'',p_description:card.querySelectorAll('p')[1]?.textContent?.trim()??'',p_source:index+1,p_skills:card.dataset.skills??element<HTMLInputElement>('skills').value.trim(),p_goal:card.dataset.goal??element<HTMLSelectElement>('goal').value,p_duration:Number(card.dataset.duration??element<HTMLInputElement>('time').value),p_unit:card.dataset.unit??element<HTMLSelectElement>('time-unit').value,p_specialty:card.dataset.specialty??element<HTMLSelectElement>('specialty').value,p_subspecialty:card.dataset.subspecialty??element<HTMLSelectElement>('subspecialty').value};
+                if(owner==='guest'){
+                    const local=await db().rpc?.('if_start_classified_project',input);
+                    if(!local?.data||!isCurrent(owner,version))return;
+                    selected=local.data as Project;
+                    guestStatus();
+                }else{
                 const id=crypto.randomUUID();
                 const fields={title:input.p_title,description:input.p_description,skills:input.p_skills,
                     goal:input.p_goal,duration_count:input.p_duration,duration_unit:input.p_unit,
@@ -780,20 +992,22 @@ document.querySelectorAll<HTMLButtonElement>(".choose-idea").forEach((chooseButt
                 const values=[{table:'projects',id,fields},...tasks.map(title=>({table:'project_tasks',id:crypto.randomUUID(),fields:{title}}))];
                 const boxes=await Promise.all(values.map(async value=>({id:value.id,box:await vault<SealedReport>(owner,'seal',value)})));
                 if(!isCurrent(owner,version))return;
-                const result=await db().rpc?.('if_start_private_project',{p_previous:input.p_previous,p_source:input.p_source,p_rows:boxes});
+                const result=await db().rpc?.('if_start_private_project',{p_previous:null,p_source:input.p_source,p_rows:boxes});
                 if(!result)throw new Error('Project service unavailable');
                 if (!isCurrent(owner, version)) return;
                 if (result.error) throw result.error;
                 if (!result.data) throw new Error("Missing saved project");
-                selected=await restorePrivate(owner,'projects',result.data as Project);
+                const saved=result.data as Project & {private_box?:SealedReport};
+                selected=saved.id===id&&saved.private_box?.data===boxes[0].box.data?
+                    {...saved,...fields,private_box:undefined} as Project:await restorePrivate(owner,'projects',saved);
                 if(!isCurrent(owner,version))return;
-                if(active){active.archived=true;renderReports();}
+                }
                 projects.unshift(selected);
                 renderProjectPicker();
             }
             await selectProject(selected.id, version);
             if (!isCurrent(owner, version)) return;
-            message("account-status", "مشروعك وخطواته محفوظة في حسابك.");
+            message("account-status",owner==='guest'?'تم إنشاء مشروع الضيف.':"مشروعك وخطواته محفوظة في حسابك.");
             tabs[2]?.click();
             (window as unknown as {IdeaForgeEnsurePlan?:()=>void}).IdeaForgeEnsurePlan?.();
         } catch (error) {
@@ -820,6 +1034,8 @@ function renderReports(): void {
         const date = document.createElement("time");
         date.dateTime = report.created_at;
         date.textContent = new Date(report.created_at).toLocaleString("ar-SA");
+        article.append(title,date);
+        function showBody(report:CodeReport){
         const request = document.createElement("p");
         request.textContent=report.change_request?'الطلب: '+report.change_request:'';
         const code = document.createElement("pre");
@@ -827,14 +1043,34 @@ function renderReports(): void {
         code.textContent = report.code_snippet;
         const notes = document.createElement("pre");
         notes.textContent=report.results_text.replace(/^مراجعة Gemini/,"تقرير التطوير");
-        article.append(title, date, request, code, notes);
+        article.append(request, code, notes);
         const saved=(report as CodeReport&{results?:{data?:{correctedCode?:string}}}).results?.data?.correctedCode;
         if(saved){const download=document.createElement('button');download.type='button';download.textContent='تنزيل التطوير المحفوظ كاملًا';download.onclick=()=>{const url=URL.createObjectURL(new Blob([saved],{type:'text/plain;charset=utf-8'}));const link=document.createElement('a');link.href=url;link.download='project-development.txt';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};article.append(download);}
+        }
+        if(working)showBody(report);
+        else {
+            const owner=session?.user.id,version=identityVersion;
+            let change=0;
+            article.addEventListener('toggle',async()=>{
+                const ticket=++change;
+                article.replaceChildren(title,date);
+                if(!article.open||!owner||!isCurrent(owner,version))return;
+                const status=document.createElement('p');
+                status.textContent='جارٍ تحميل التقرير…';
+                article.append(status);
+                try{
+                    const full=typeof report.results_text==='string'?report:await readReport(owner,report.id);
+                    if(ticket!==change||!isCurrent(owner,version)||!article.open)return;
+                    article.replaceChildren(title,date);
+                    showBody(full);
+                }catch{status.textContent='تعذّر تحميل التقرير. أغلقه وافتحه للمحاولة مجددًا.';}
+            });
+        }
         if(working){const finish=document.createElement('button');finish.type='button';finish.textContent='تم الانتهاء';finish.addEventListener('click',async()=>{const owner=session?.user.id,version=identityVersion;if(!owner)return;finish.disabled=true;try{const result=await db().rpc?.('if_finish_development',{p_report:report.id});if(!isCurrent(owner,version))return;if(!result||result.error)throw result?.error??new Error('Missing report');const index=reportRows.findIndex(r=>r.id===report.id);const updated=await unlockReport(owner,result.data as CodeReport);if(!isCurrent(owner,version))return;if(index>=0)reportRows[index]=updated;renderReports();(window as unknown as {IdeaForgeDevelopmentFinished?:(id:string)=>void}).IdeaForgeDevelopmentFinished?.(report.id);message('workspace-status','تم الانتهاء. التقرير محفوظ في «تطويراتي».');}catch(error){message('workspace-status',errorText(error),true);finish.disabled=false;}});article.append(finish);activeContainer.append(article);}else container.append(article);
     }
     element('workspace-active-developments').hidden=!developments.some(r=>r.results?.workflow_state==='active');
     element("workspace-no-reports").hidden = developments.some(r=>r.results?.workflow_state!=='active');
-    element("workspace-no-reports").textContent = "لا توجد تقارير محفوظة في حسابك بعد.";
+    element("workspace-no-reports").textContent = "لا توجد تقارير محفوظة بعد.";
     moreReports.hidden = !hasMoreReports;
 }
 async function saveCurrentReport(): Promise<void> {
@@ -861,7 +1097,7 @@ async function saveCurrentReport(): Promise<void> {
     const fingerprint = JSON.stringify([owner, projectId, snippet, request, notes]);
     if (lastSavedFingerprint === fingerprint) {
         saveReport.hidden = true;
-        message("report-save-status", "هذا التقرير محفوظ بالفعل في حسابك.");
+        message("report-save-status", "هذا التقرير محفوظ بالفعل.");
         return;
     }
     reportBusy = true;
@@ -880,7 +1116,7 @@ async function saveCurrentReport(): Promise<void> {
         lastSavedFingerprint = fingerprint;
         renderReports();
         saveReport.hidden = true;
-        message("report-save-status", "تم حفظ التقرير في حسابك.");
+        message("report-save-status", "تم حفظ التقرير.");
         tabs[2]?.click();
     } catch (error) {
         if (isCurrent(owner, version)) message("report-save-status", errorText(error) + " يمكنك إعادة محاولة الحفظ.", true);
@@ -901,15 +1137,16 @@ moreReports.addEventListener("click", async () => {
     moreBusy = true;
     updatePrivateControls();
     try {
-        const result = await db().from("code_reports").select("*").eq("owner_id", owner)
-            .order("created_at", { ascending: false }).order("id", { ascending: false }).range(reportRows.length, reportRows.length + 19);
+        const result = await db().from("code_reports").select(reportColumns).eq("owner_id", owner)
+            .order("created_at", { ascending: false }).order("id", { ascending: false }).range(reportOffset, reportOffset + reportPageSize-1);
         if (!isCurrent(owner, version)) return;
         if (result.error) throw result.error;
         const rows = await unlockPage(owner,result.data??[]);
         if(!isCurrent(owner,version))return;
         const known = new Set(reportRows.map(row => row.id));
         reportRows.push(...rows.filter(row => !known.has(row.id)));
-        hasMoreReports = rows.length === 20;
+        reportOffset+=rows.length;
+        hasMoreReports = rows.length === reportPageSize;
         renderReports();
     } catch (error) {
         if (isCurrent(owner, version)) message("workspace-status", errorText(error), true);
@@ -1048,7 +1285,7 @@ authForm.addEventListener("submit", async event => {
     }
 });
 element('open-admin-panel').addEventListener('click',async event=>{
-    if(!session||!client?.rpc)return;
+    if(!session||session.user.id==='guest'||!client?.rpc)return;
     event.preventDefault();
     try {
         const response=await client.rpc('if_admin_login_with_account',{});
@@ -1110,37 +1347,44 @@ try {
         ? "افتح الموقع من عنوان الخادم المحلي لتفعيل الحساب والحفظ."
         : "تعذر تحميل خدمة الحساب. تحقق من الإنترنت وأعد تحميل الصفحة.", true);
     element("account-name").textContent = "خدمة الحساب غير متاحة";
+    authReady=true;
+    guestButton.hidden=false;
 }
 updatePrivateControls();
 
 // The browser never receives the Gemini key; all AI requests use the authenticated server route.
 (window as unknown as {IdeaForgeAI:unknown}).IdeaForgeAI={
  project:()=>projects.find(p=>p.id===activeProjectId)??null,
- setPlan:(plan:ExecutionPlan,id:string)=>{if(activeProjectId===id&&plan.phases?.length===5){executionPlans.set(id,plan);renderTasks();}},
- async loadPlan(id:string){const owner=session?.user.id,version=identityVersion;if(!owner)return null;const result=await db().from('code_reports').select('*').eq('owner_id',owner).eq('project_id',id).eq('results->>kind','gemini_plan').order('created_at',{ascending:false}).range(0,0);if(!isCurrent(owner,version)||activeProjectId!==id)return null;if(result.error)throw new Error(errorText(result.error));const restored=result.data?.[0]?await unlockReport(owner,result.data[0]):undefined;if(!isCurrent(owner,version)||activeProjectId!==id)return null;const saved=restored as (CodeReport&{results?:{data?:ExecutionPlan}})|undefined;if(saved&&!reportRows.some(r=>r.id===saved.id))reportRows.unshift(saved);return saved?.results?.data??null;},
+ setPlan:(plan:ExecutionPlan,id:string)=>{if(activeProjectId===id&&plan.phases?.length===5){if(executionPlans.size>=6)executionPlans.delete(executionPlans.keys().next().value!);executionPlans.set(id,plan);renderTasks();}},
+ async loadPlan(id:string){const owner=session?.user.id,version=identityVersion;if(!owner||id!==activeProjectId)return null;const cached=currentExecutionPlan();if(cached)return cached;if(!hasMoreReports&&!reportRows.some(row=>row.project_id===id&&row.results?.kind==='gemini_plan'))return null;const result=await db().from('code_reports').select('*').eq('owner_id',owner).eq('project_id',id).eq('results->>kind','gemini_plan').order('created_at',{ascending:false}).range(0,0);if(!isCurrent(owner,version)||activeProjectId!==id)return null;if(result.error)throw new Error(errorText(result.error));const restored=result.data?.[0]?await unlockReport(owner,result.data[0]):undefined;if(!isCurrent(owner,version)||activeProjectId!==id)return null;const saved=restored as (CodeReport&{results?:{data?:ExecutionPlan}})|undefined;return saved?.results?.data??null;},
  plans:()=>reportRows.filter(r=>(r as CodeReport & {results?:{kind?:string}}).results?.kind==='gemini_plan'),
  async request(kind:string,payload:unknown){
+  beginGuest();
+  return runAssistant(async()=>{
   const configuredEndpoint=environment.IDEAFORGE_AI?.endpoint?.trim();
   if(!configuredEndpoint&&location.hostname?.endsWith('.github.io'))throw new Error('خدمة الذكاء الاصطناعي غير مربوطة بهذه النسخة بعد. يلزم ربط خادم الخدمة من إعدادات الموقع.');
   const endpoint=new URL(configuredEndpoint||'/api/ai',location.origin+location.pathname);
   if(endpoint.protocol!=='https:'&&endpoint.origin!==location.origin)throw new Error('عنوان خدمة الذكاء غير صالح.');
-  if(!client)throw new Error('خدمة الحساب غير متاحة.');
-  const current=await client.auth.getSession();const credential=current.data?.session;
-  if(!credential?.access_token){showAuth();throw new Error('سجّل الدخول لاستخدام الذكاء الاصطناعي.');}
+  const guest=session?.user.id==='guest';
+  const expected=session?.user.id;
+  const credential=guest?guestUser:(await client?.auth.getSession())?.data?.session;
+  if(!expected||expected!==credential?.user.id||expected!==session?.user.id)throw Error('تحقّق من جلسة المستخدم ثم حاول مرة أخرى.');
+  if(!credential||(!guest&&!credential.access_token)){showAuth();throw new Error('سجّل الدخول لاستخدام الذكاء الاصطناعي.');}
   const owner=credential.user.id,version=identityVersion;
-  const response=await fetch(endpoint.href,{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+credential.access_token},body:JSON.stringify({kind,payload})});
+  const response=await fetch(endpoint.href,{method:'POST',signal:AbortSignal.timeout(130000),headers:{'content-type':'application/json',...(guest?{'x-ideaforge-guest':'1'}:{authorization:'Bearer '+credential.access_token})},body:JSON.stringify({kind,payload})});
   if(!isCurrent(owner,version))throw new Error('تغيّر الحساب. أعد المحاولة.');
   if(response.status===404||!response.headers.get('content-type')?.includes('application/json'))throw new Error('تعذر الوصول إلى خدمة الذكاء الاصطناعي. راجع ربط خادم الخدمة من إعدادات الموقع.');
   let result:{data?:unknown;error?:string};try{result=await response.json();}catch{throw new Error('وصل رد غير مكتمل من خدمة الذكاء. حاول مرة أخرى لاحقًا.');}
   const errors:Record<string,string>={daily_limit:'وصلت إلى حد الاستخدام اليومي للموقع. تعود المحاولات مع بداية اليوم التالي بتوقيت UTC.',provider_billing_required:'رصيد خدمة الذكاء غير كافٍ أو الفوترة تحتاج مراجعة من مالك الموقع.',provider_refusal:'تعذر تقديم إجابة لهذا الطلب. عدّل وصف المشروع وحاول مرة أخرى.',no_unique_ideas:'لم تتوفر فكرة جديدة مختلفة هذه المرة. غيّر المهارات أو الهدف وحاول مجددًا.',ideas_history_unavailable:'تعذر التحقق من سجل الأفكار؛ لم نعرض أفكارًا قد تتكرر. أعد المحاولة لاحقًا.',provider_key_rejected:'تعذر اعتماد مفتاح المزوّد. راجع إعداد الربط مع مسؤول الموقع.',ai_not_configured:'خدمة المساعد تنتظر إضافة المفتاح السري من مالك الموقع.',sign_in_required:'انتهت الجلسة. سجّل الدخول مجددًا.',provider_busy:'خدمة المساعد مشغولة مؤقتًا بعد إعادة المحاولة. جرّب مرة أخرى لاحقًا.',provider_limit:'وصلت الخدمة إلى حد الاستخدام. حاول لاحقًا.',rate_limited:'محاولات كثيرة خلال دقيقة. انتظر قليلًا.',code_limit:'أدخل محتوى لا يتجاوز واحد ميجابايت.',incomplete_response:'لم تكتمل الإجابة. جرّب ملفًا أصغر أو طلبًا أدق.',timeout:'استغرق الطلب وقتًا طويلًا. حاول مجددًا.'};
   if(!response.ok||!result.data){const failure=new Error(errors[result.error??'']??'لم تكتمل استجابة المساعد. تحقق من الاتصال أو حاول لاحقًا.') as Error&{code?:string;retryAfterSeconds?:number};if(result.error==='provider_limit'){const scope=(result as {quotaScope?:string}).quotaScope;failure.message=scope==='daily'?'نفدت الحصة اليومية لدى مزوّد الذكاء الاصطناعي. الانتظار دقيقة لن يجدّدها.':scope==='minute'?'وصل المزوّد إلى حد الطلبات أو النصوص بالدقيقة. انتظر قليلًا ثم حاول.':'وصل مزوّد الذكاء الاصطناعي إلى حد الاستخدام. راجع الحصة في حساب المزوّد.';}failure.code=result.error;failure.retryAfterSeconds=(result as {retryAfterSeconds?:number}).retryAfterSeconds;throw failure;}
   return result.data;
+  });
  },
  async saveDevelopment(output:unknown,rendered:string,code:string,request:string,key:string,projectId:string|null){
   const owner=requireAccount();if(!owner||!workspaceReady)throw new Error('انتظر استعادة بيانات الحساب ثم حاول الحفظ.');const version=identityVersion;
   const locked=await lockReport(owner,{code_snippet:code,change_request:request,results_text:rendered,results:{kind:'gemini_review',data:output} as CodeReport['results']});
   if(!isCurrent(owner,version))throw Error('تغيّر الحساب.');
-  const result=await db().rpc?.('if_save_development',{p_key:key,p_project:projectId,p_output:{sealed:locked.results.sealed,summary:'تقرير مشفّر',correctedCode:''},p_rendered:locked.results_text,p_code:locked.code_snippet,p_request:''});
+  const result=await db().rpc?.('if_save_development',{p_key:key,p_project:projectId,p_output:owner==='guest'?output:{sealed:locked.results.sealed,summary:'تقرير مشفّر',correctedCode:''},p_rendered:locked.results_text,p_code:locked.code_snippet,p_request:owner==='guest'?request:''});
   if(!isCurrent(owner,version))throw new Error('تغيّر الحساب.');if(!result||result.error)throw result?.error??new Error('لم يكتمل الحفظ التلقائي.');const report=await unlockReport(owner,result.data as CodeReport);if(!isCurrent(owner,version)||!report?.id)throw new Error('لم يكتمل الحفظ التلقائي.');const index=reportRows.findIndex(r=>r.id===report.id);if(index>=0)reportRows[index]=report;else reportRows.unshift(report);renderReports();tabs[2]?.click();return report.id;
  },
  async save(kind:string,output:unknown,rendered:string,code='خطة مشروع',request=''){

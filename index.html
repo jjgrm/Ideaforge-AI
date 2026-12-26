@@ -113,11 +113,13 @@
 
         <div class="account-actions hero-login">
             <span id="account-name" aria-live="polite">جارٍ التحقق من الجلسة…</span>
+            <button type="button" id="start-guest" hidden>المتابعة كضيف</button>
             <button type="button" id="open-auth" disabled>تسجيل الدخول <span aria-hidden="true" class="login-spark">✦</span></button>
             <a id="open-admin-panel" href="admin.html" hidden>فتح لوحة الإدارة ↗</a>
             <button type="button" id="setup-mfa" hidden>التحقق بخطوتين</button>
             <button type="button" id="sign-out" hidden>تسجيل الخروج</button>
         </div>
+        <p id="storage-note" role="status" hidden></p>
         <ol class="hero-steps">
             <li>فكرة مناسبة</li>
             <li>خطوات واضحة</li>
@@ -190,8 +192,8 @@
                     </select>
                 </div>
                 <div class="form-field" id="duration-field" hidden>
-                    <label for="time">الوقت المتاح</label>
-                    <div class="duration-combined" role="group" aria-label="الوقت المتاح ووحدة المدة">
+                    <label for="time">مدة إنشاء المشروع</label>
+                    <div class="duration-combined" role="group" aria-label="مدة إنشاء المشروع ووحدة المدة">
                         <input id="time" name="time" type="number" inputmode="numeric" min="1" max="120" step="1" value="4" required disabled>
                         <select id="time-unit" aria-label="وحدة المدة" disabled><option value="weeks">أسبوع</option><option value="months">شهر</option></select>
                     </div>
@@ -363,7 +365,7 @@
     ></div>
     <button type="button" id="cancel-review" hidden>إيقاف المراجعة</button><progress id="review-progress" value="0" max="1" aria-label="تقدم مراجعة الملف" hidden></progress>
     <p id="report-save-status" role="status" aria-live="polite"></p>
-    <button type="button" id="finish-development" hidden>تم الانتهاء</button><button type="button" id="save-report" hidden>حفظ التقرير في حسابي</button>
+    <button type="button" id="finish-development" hidden>تم الانتهاء</button><button type="button" id="save-report" hidden>حفظ التقرير</button>
 </section>
 
 
@@ -382,7 +384,7 @@
         <label for="saved-projects">مشاريعي المحفوظة</label>
         <select id="saved-projects"></select>
     </div>
-    <details id="project-history" class="workspace-history"><summary>مشاريعي</summary><div id="project-history-list"></div></details><details id="development-history" class="workspace-history"><summary>تطويراتي</summary>
+    <details id="project-history" class="workspace-history"><summary>مشاريعي</summary><div id="project-history-list"></div><button id="more-projects" type="button" hidden>عرض مشاريع أخرى</button></details><details id="development-history" class="workspace-history"><summary>تطويراتي</summary>
 
     <p id="workspace-no-reports">
         سجّل الدخول لاستعادة تقاريرك المحفوظة.

@@ -20,8 +20,8 @@ export class AILimits {
     if (typeof user !== 'string' || user.length > 200 || !user) return json({ error: 'invalid_input' }, 400);
     const now = Date.now(), day = Math.floor(now / 86400000), minute = Math.floor(now / 60000);
     const number = (value, fallback, max) => Number.isInteger(Number(value)) && Number(value) > 0 && Number(value) <= max ? Number(value) : fallback;
-    const perMinute = number(this.env.AI_USER_RPM, 6, 60);
-    const userDaily = number(this.env.AI_USER_DAILY, 100, 10000);
+    const perMinute = user.startsWith('guest:')?3:number(this.env.AI_USER_RPM, 6, 60);
+    const userDaily = user.startsWith('guest:')?20:number(this.env.AI_USER_DAILY, 100, 10000);
     const siteDaily = number(this.env.AI_SITE_DAILY, 500, 100000);
     const decision = await this.state.storage.transaction(async storage => {
       const old = await storage.get('budget');

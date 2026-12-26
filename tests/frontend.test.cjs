@@ -95,7 +95,7 @@ function backend(initial = null) {
     let sequence = 1;
     class Query {
         constructor(table) { this.table = table; this.filters = []; this.operation = 'select'; this.start = 0; this.end = Infinity; }
-        select() { return this; }
+        select(columns) { this.columns=columns;return this; }
         insert(value) { this.operation = 'insert'; this.value = value; return this; }
         update(value) { this.operation = 'update'; this.value = value; return this; }
         eq(key, value) { this.filters.push([key, value]); return this; }
@@ -107,13 +107,14 @@ function backend(initial = null) {
             if (this.operation === 'select' && this.table === 'projects' && this.filters.some(([k, v]) => k === 'owner_id' && v === 'A') && state.holdReadA) await new Promise(resolve => state.heldReads.push(resolve));
             if (this.operation === 'insert' && this.table === 'code_reports' && state.holdReport) await new Promise(resolve => state.heldReports.push(resolve));
             if ((this.table === 'project_tasks' && this.operation === 'update' && state.failTask) || (this.table === 'code_reports' && this.operation === 'insert' && state.failReport)) return { data: null, error: { code: '42501', message: 'permission denied' } };
-            let rows = tables[this.table].filter(row => this.filters.every(([k, v]) => row[k] === v));
+            let rows = tables[this.table].filter(row => this.filters.every(([k, v]) => (k==='results->>kind'?row.results?.kind:row[k]) === v));
             if (this.operation === 'insert') {
                 const row = { id: 'new-' + sequence++, owner_id: state.session?.user.id, title: 'تقرير تطوير الكود', created_at: new Date().toISOString(), ...this.value };
                 if (this.table === 'projects') { row.archived = false; tables.project_tasks.push(...Array.from({ length: 5 }, (_, i) => ({ id: 'new-task-' + sequence++, owner_id: row.owner_id, project_id: row.id, position: i + 1, title: 'New task ' + i, is_completed: false }))); }
                 tables[this.table].unshift(row); rows = [row];
             }
             if (this.operation === 'update') for (const row of rows) Object.assign(row, this.value);
+            if(this.columns?.includes('workflow:results'))rows=rows.map(({id,title,created_at,project_id,results})=>({id,title,created_at,project_id,kind:results?.kind,workflow:results?.workflow_state}));
             rows = structuredClone(rows.slice(this.start, this.end + 1));
             return { data: this.one ? rows[0] ?? null : rows, error: null };
         }).then(resolvePromise, reject); }
@@ -130,9 +131,6 @@ function backend(initial = null) {
     };
     state.events=[];
     return { state, tables, auth, rpc(name,args) { if(name==='if_start_private_project'){
-        const previous=tables.projects.find(p=>p.owner_id===state.session?.user.id&&!p.archived);
-        if(previous&&args.p_previous!==previous.id)return Promise.resolve({data:null,error:{message:'active_project_exists'}});
-        if(previous)previous.archived=true;
         const [project,...tasks]=args.p_rows;
         state.privateRows=args.p_rows;
         return Promise.resolve(new Query('projects').insert({id:project.id,title:'مشفّر',description:'',private_box:project.box,source_card:args.p_source}).select().single()).then(r=>{
@@ -149,15 +147,19 @@ async function app(initial = null, sdk = true, suppliedBackend = null) {
     const sessionValues=new Map();let redirected='';
     const context = { document: tree.document, HTMLElement: Element, HTMLInputElement: Input,
         HTMLTextAreaElement: TextArea, HTMLSelectElement: Select, HTMLProgressElement: Progress,
-        TextEncoder, URL, URLSearchParams, setTimeout, console,fetch:async(...args)=>{
+        TextEncoder, URL, URLSearchParams, AbortSignal, setTimeout, console,fetch:async(...args)=>{
           if(args[0]!=='/api/report-vault')return api.state.fetch(...args);
           const {operation,value,owner}=JSON.parse(args[1].body);
           const {protect}=await import('../worker/vault.mjs');
           return Response.json({value:await protect(owner,operation,value,{REPORT_KEY_V1:'ab'.repeat(32)})});
         },confirm:()=>!!api.state.confirmReplace,
-        sessionStorage:{getItem(key){return sessionValues.get(key)??null;},setItem(key,value){sessionValues.set(key,value);},removeItem(key){sessionValues.delete(key);}},crypto:{randomUUID:()=> '1b45d9c2-0ba7-48d7-8da5-165ac00f5831'},
+        sessionStorage:{getItem(key){return sessionValues.get(key)??null;},setItem(key,value){sessionValues.set(key,value);},removeItem(key){sessionValues.delete(key);}},crypto:{randomUUID:require('node:crypto').randomUUID},
         location: { protocol: 'http:', origin: 'http://127.0.0.1:3000', pathname: '/', search: '', hash: '',assign(value){redirected=value;} },
-        localStorage: { getItem() { return null; }, setItem() {} } };
+        localStorage: api.storage??=(new class {
+            entries=new Map();
+            getItem(key){return this.entries.get(key)??null;}
+            setItem(key,value){this.entries.set(key,value);}
+        }) };
     context.window = context;
     if (sdk) context.supabase = { createClient: () => api };
     vm.createContext(context);
@@ -167,12 +169,15 @@ async function app(initial = null, sdk = true, suppliedBackend = null) {
     return { ...tree, api, context, ai:context.IdeaForgeAI, sessionValues,redirect:()=>redirected, get: id => tree.ids.get(id), buttons: tree.document.querySelectorAll('.choose-idea') };
 }
 
-test('guest can analyze but cannot persist a report', async () => {
+test('guest saves analysis locally without account requests', async () => {
     const a = await app(); a.get('code-snippet').value = 'var x = 1;';
     await a.get('analyze-code').click();
     assert.match(a.get('code-results').textContent, /var/);
     assert.equal(a.api.state.calls.filter(call => call.table !== 'site_updates').length, 0);
-    await a.get('save-report').click(); assert.equal(a.get('auth-dialog').open, true);
+    await a.get('save-report').click(); await settle();
+    assert.equal(a.get('auth-dialog').open,false);
+    assert.equal(a.api.state.calls.filter(call=>call.table!=='site_updates').length,0);
+    assert.match(a.get('storage-note').textContent,/الضيف/);
 });
 
 test('SDK RPC thenables record only categorical events without interrupting session restoration',async()=>{
@@ -217,6 +222,12 @@ test('restores profile, projects, tasks and reports from the SDK session', async
     assert.equal(a.get('workspace-tasks').children.length, 5);
     assert.match(a.get('workspace-progress-text').textContent, /^2 من 5/);
     assert.match(a.get('workspace-reports').textContent, /Report A/);
+    const history=a.get('workspace-reports').children[0];
+    assert.doesNotMatch(history.textContent,/Note A/);
+    history.open=true;await history.emit('toggle');
+    assert.match(history.textContent,/Note A/);
+    history.open=false;await history.emit('toggle');
+    assert.doesNotMatch(history.textContent,/Note A/);
     assert.doesNotMatch(a.get('workspace-reports').textContent, /Report B/);
     assert.equal(a.get('workspace-reports').querySelectorAll('script').length, 0);
 });
@@ -267,6 +278,7 @@ test('sign out clears private content even when a report response arrives late',
     a.get('code-snippet').value = 'var privateCode = 1;'; await a.get('analyze-code').click(); await settle();
     await a.get('sign-out').click();
     for (const release of a.api.state.heldReports) release(); await settle();
+    assert.equal(a.get('project-history-list').children.length,0);
     assert.equal(a.get('workspace-title').textContent, ''); assert.equal(a.get('workspace-description').textContent, '');
     assert.equal(a.get('workspace-reports').children.length, 0); assert.equal(a.get('code-snippet').value, '');
     assert.equal(a.get('account-name').textContent, 'زائر');
@@ -312,11 +324,32 @@ test('signup session opens account directly without an email-confirmation screen
 
 test('signup automatically signs in when creation succeeds without returning a session',async()=>{const a=await app();await a.get('auth-signup').click();a.get('auth-name').value='Example';a.get('auth-email').value='example@example.invalid';a.get('auth-password').value='example-only';await a.get('auth-form').emit('submit');await settle();assert.equal(a.get('account-name').textContent,'User A');assert.equal(a.get('auth-dialog').open,false);assert.equal(a.get('sign-out').hidden,false);assert.equal(a.get('auth-password').value,'');});
 
-test('phase accordions use saved plan details, independent checkboxes and language direction',async()=>{const api=backend(user('A'));api.tables.code_reports[0].results={kind:'gemini_plan',data:{tools:[{name:'Editor',setup:'Install editor'}],phases:Array.from({length:5},(_,i)=>({title:i===0?'Setup tools':'مرحلة '+i,steps:['Detailed action'],test:'Check result'}))}};const a=await app(null,true,api);const rows=a.get('workspace-tasks');assert.equal(rows.querySelectorAll('details').length,5);assert.equal(rows.querySelector('summary').dir,'ltr');assert.match(rows.textContent,/Install editor/);const box=rows.querySelector('input');box.checked=true;await box.emit('change');await settle();assert.match(a.get('workspace-progress-text').textContent,/3 من 5/);});
+test('phase accordions use saved plan details, independent checkboxes and language direction',async()=>{const api=backend(user('A'));api.tables.code_reports[0].results={kind:'gemini_plan',data:{tools:[{name:'Editor',setup:'Install editor'}],phases:Array.from({length:5},(_,i)=>({title:i===0?'Setup tools':'مرحلة '+i,steps:['Detailed action'],test:'Check result'}))}};const a=await app(null,true,api);const plan=await a.ai.loadPlan('project-A');a.ai.setPlan(plan,'project-A');const rows=a.get('workspace-tasks');assert.equal(rows.querySelectorAll('details').length,5);assert.equal(rows.querySelector('summary').dir,'ltr');assert.match(rows.textContent,/Install editor/);const box=rows.querySelector('input');box.checked=true;await box.emit('change');await settle();assert.match(a.get('workspace-progress-text').textContent,/3 من 5/);});
 test('finishing stores history and hides the active project only after all steps',async()=>{const api=backend(user('A'));api.tables.project_tasks.filter(t=>t.owner_id==='A').forEach(t=>t.is_completed=true);const a=await app(null,true,api);assert.equal(a.get('finish-project').disabled,false);await a.get('finish-project').click();await settle();assert.equal(a.get('workspace-project').hidden,true);assert.match(a.get('project-history-list').textContent,/Project A/);assert.equal(api.tables.projects.find(p=>p.id==='project-A').archived,true);});
-test('replacing an active project requires explicit confirmation',async()=>{const api=backend(user('A'));const a=await app(null,true,api);await a.buttons[1].click();await settle();assert.equal(api.tables.projects.filter(p=>p.owner_id==='A').length,1);assert.equal(api.tables.projects.some(p=>p.id==='project-A'),true);api.state.confirmReplace=true;await a.buttons[1].click();await settle();assert.equal(api.tables.projects.filter(p=>p.owner_id==='A').length,2);assert.ok(api.tables.projects.find(p=>p.id==='project-A').archived);assert.equal(api.state.privateRows.length,6);assert.ok(api.state.privateRows.every(r=>r.box.data&&r.box.iv));assert.ok(api.tables.code_reports.some(r=>r.project_id==='project-A'));});
+test('guest projects stay local, capped at three with no replacement',async()=>{
+ const a=await app();
+ await a.get('start-guest').click();
+ for(const button of a.buttons)await button.click();
+ const card=a.buttons[0].closest('.idea-card');
+ card.dataset.aiGenerated='true';card.querySelector('h3').textContent='Fourth';
+ await a.buttons[0].click();
+ assert.match(a.get('account-status').textContent,/3 مشاريع/);
+ assert.equal(a.get('saved-projects').children.length,3);
+ assert.equal(a.api.state.calls.filter(c=>c.table!=='site_updates').length,0);
+ await a.get('open-auth').click();
+ assert.equal(a.get('auth-dialog').open,true);
+ await a.api.auth.signInWithPassword();
+ await settle();
+ assert.equal(a.get('account-name').textContent,'User A');
+ assert.equal(a.get('saved-projects').children.length,1);
+ await a.api.auth.signOut();
+ const b=await app(null,true,a.api);
+ assert.equal(b.get('saved-projects').children.length,3);
+ assert.equal(b.get('account-name').textContent,'ضيف');
+});
+test('registered project creation keeps the existing project active',async()=>{const api=backend(user('A'));const a=await app(null,true,api);await a.buttons[1].click();await settle();assert.equal(api.tables.projects.filter(p=>p.owner_id==='A').length,2);assert.equal(api.tables.projects.find(p=>p.id==='project-A').archived,false);assert.equal(a.get('saved-projects-field').hidden,false);assert.equal(api.state.privateRows.length,6);assert.ok(api.state.privateRows.every(r=>r.box.data&&r.box.iv));assert.ok(api.tables.code_reports.some(r=>r.project_id==='project-A'));});
 
-test('autosaved development lives in workspace, finishes there, and restores as a collapsed history title',async()=>{const a=await app(user('A'));await a.ai.saveDevelopment({summary:'تقرير محفوظ',correctedCode:'const x=1;'},'Saved review','source','Improve','1b45d9c2-0ba7-48d7-8da5-165ac00f5831',null);assert.equal(a.get('workspace-active-developments').hidden,false);const active=a.get('active-development-list').children[0];assert.equal(active.open,true);const finish=active.querySelectorAll('button').find(b=>b.textContent==='تم الانتهاء');await finish.click();await settle();assert.equal(a.get('workspace-active-developments').hidden,true);const saved=a.get('workspace-reports').children.find(d=>d.querySelector('summary')?.textContent==='تطوير محفوظ');assert.ok(saved);assert.equal(saved.open,false);const b=await app(user('A'),true,a.api);assert.equal(b.get('workspace-active-developments').hidden,true);assert.ok(b.get('workspace-reports').textContent.includes('تطوير محفوظ'));});
+test('autosaved development lives in workspace, finishes there, and restores as a collapsed history title',async()=>{const a=await app(user('A'));await a.ai.saveDevelopment({summary:'تقرير محفوظ',correctedCode:'const x=1;'},'Saved review','source','Improve','1b45d9c2-0ba7-48d7-8da5-165ac00f5831',null);assert.equal(a.get('workspace-active-developments').hidden,false);const active=a.get('active-development-list').children[0];assert.equal(active.open,true);const finish=active.querySelectorAll('button').find(b=>b.textContent==='تم الانتهاء');await finish.click();await settle();assert.equal(a.get('workspace-active-developments').hidden,true);const saved=a.get('workspace-reports').children.find(d=>d.querySelector('summary')?.textContent==='تطوير محفوظ');assert.ok(saved);assert.equal(saved.open,false);const b=await app(user('A'),true,a.api);for(let n=0;n<20&&!b.get('workspace-reports').children.length;n++)await settle();assert.equal(b.get('workspace-active-developments').hidden,true);assert.ok(b.get('workspace-reports').textContent.includes('تطوير محفوظ'));});
 
 test('signup confirmation returns to the GitHub Pages project path',async()=>{const a=await app();a.context.location.pathname='/Ideaforge-AI/index.html';await a.get('auth-signup').click();a.get('auth-name').value='Test';a.get('auth-email').value='test@example.invalid';a.get('auth-password').value='test-password-only';await a.get('auth-form').emit('submit');assert.equal(a.api.state.signup.options.emailRedirectTo,'http://127.0.0.1:3000/Ideaforge-AI/');});
 
@@ -355,4 +388,33 @@ test('a failed seal never archives the current project',async()=>{
  const a=await app(null,true,api);a.context.fetch=async()=>Response.json({}, {status:503});
  await a.buttons[1].click();await settle();
  assert.equal(api.tables.projects[0].archived,false);assert.equal(api.state.privateRows,undefined);
+});
+
+test('assistant queue limits concurrency and releases capacity after failure',async()=>{
+ const a=await app();
+ let active=0,peak=0,count=0;
+ a.api.state.fetch=async(url,{headers})=>{
+    assert.equal(headers['x-ideaforge-guest'],'1');
+    assert.equal(headers.authorization,undefined);
+    const i=count++;
+    peak=Math.max(peak,++active);
+    await settle();active--;
+    if(i===0)throw Error('offline');
+    return Response.json({data:{ok:true}});
+ };
+ const results=await Promise.allSettled(Array.from({length:9},()=>a.ai.request('ideas',{})));
+ assert.equal(peak,2);
+ assert.equal(results.filter(r=>r.status==='fulfilled').length,7);
+ assert.equal((await a.ai.request('ideas',{})).ok,true);
+});
+
+test('projects beyond first eight load on request',async()=>{
+ const api=backend(user('A'));
+ for(let i=0;i<9;i++)api.tables.projects.push({...api.tables.projects[0],id:'more'+i});
+ const a=await app(null,true,api);
+ assert.equal(a.get('saved-projects').children.length,8);
+ assert.equal(a.get('more-projects').hidden,false);
+ await a.get('more-projects').click();
+ assert.equal(a.get('saved-projects').children.length,10);
+ assert.equal(a.get('more-projects').hidden,true);
 });

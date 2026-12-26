@@ -41,3 +41,17 @@ test('per-account encryption keeps both key generations readable and fails safel
  await assert.rejects(protect('A','open',next,env));
  await assert.rejects(protect('A','seal',content,{...env,ACTIVE_KEY_VERSION:2}));
 });
+
+test('batch uses a single identity check with independent nonces and owner isolation',async()=>{
+ let identities=0;
+ const send=(value,owner='A')=>reportVault(new Request('https://site.invalid/api/report-vault',{method:'POST',headers:{origin:'https://site.invalid',authorization:'Bearer fixture','content-type':'application/json'},body:JSON.stringify({owner,operation:'batch',value})}),env,async()=>{identities++;return Response.json({id:'A'});});
+ const entries=Array.from({length:6},(_,i)=>({operation:'seal',value:{i}}));
+ const boxes=(await (await send(entries)).json()).value;
+ assert.equal(identities,1);
+ assert.equal(new Set(boxes.map(b=>b.iv)).size,6);
+ const opens=boxes.map(value=>({operation:'open',value}));
+ assert.deepEqual((await (await send(opens)).json()).value,entries.map(e=>e.value));
+ assert.equal((await send(opens,'B')).status,403);
+ await assert.rejects(protect('B','batch',opens,env));
+ await assert.rejects(protect('A','batch',entries.concat(entries),env));
+});

@@ -624,7 +624,7 @@ body.dark-mode #dark-mode {
 /* الحساب والحفظ يستخدمان ألوان الواجهة الحالية. */
 [hidden] { display: none !important; }
 .account-actions, .auth-modes { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
-.account-actions button, .auth-modes button, #save-report, #reload-workspace, #more-reports {
+.account-actions button, .auth-modes button, #save-report, #reload-workspace, #more-projects, #more-reports {
     padding: 10px 16px; border: 1px solid var(--border-color); border-radius: 10px;
     background: var(--panel-bg); color: var(--text-color); font: inherit; cursor: pointer;
 }
@@ -740,3 +740,8 @@ body.dark-mode #idea-form .duration-combined{background:#2c2822}
 @media(max-width:600px){#feedback-dialog{padding:20px}.site-header .site-brand{flex:1}#open-feedback{padding:10px;font-size:13px}}
 
 #feedback-details-field{display:grid;gap:10px}
+
+.hero-login { flex-wrap:wrap; }
+.hero-login #start-guest { border:1px solid currentColor; background:transparent; color:inherit; padding:9px 16px; }
+#storage-note { font-size:.93rem; line-height:1.8; max-width:58ch; margin-block:12px; }
+#ai-ideas-status:not(:empty) { min-height:1.8em; }
